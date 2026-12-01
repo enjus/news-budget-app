@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { updateVisualSchema } from "@/lib/validations";
 import { canCreateContent } from "@/lib/utils";
 import { notifyRequesterOfOutcome } from "@/lib/visual-requester-notify-server";
+import { notifyVisualAssignment } from "@/lib/visual-assign-notify-server";
 import { checkReadLimit, checkWriteLimit, requireJSON, prismaErrorCode } from "@/lib/api-helpers";
 import {
   canActOnVisual,
@@ -300,6 +301,16 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
         personId: actor.personId,
         name: session.user.name ?? session.user.email ?? "a newsroom user",
       }).catch((error) => console.error("Visual request requester email failed:", error));
+    }
+
+    // A new assignee on a request (assign, claim or reassign) tells the assignee,
+    // the requester and any previous assignee, minus whoever made the change.
+    // Same fire-and-forget rule. Release clears the assignee, so it never lands here.
+    if (!isPlanned && assigning && input.personId) {
+      notifyVisualAssignment(id, input.personId, existing.personId, {
+        personId: actor.personId,
+        name: session.user.name ?? session.user.email ?? "a newsroom user",
+      }).catch((error) => console.error("Visual request assignment email failed:", error));
     }
 
     const visual = await prisma.visual.findUnique({ where: { id }, include: patchInclude });
