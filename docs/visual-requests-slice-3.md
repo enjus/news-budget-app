@@ -179,6 +179,8 @@ The story route's call drops its `if (visual.story)` guard; both POST routes cal
 
 **Requester emails** (decision 2, built in stage 8): on DECLINED, `Visuals Request declined (Photo): SLUG` with who declined it and the reason; on DELIVERED, `Visuals Request delivered (Photo): SLUG` with who delivered it, plus a nudge to attach a standalone one. The description stands in for a standalone request's slug. Requester only, through `notifiableEmail()`, skipped when they made the change; fire-and-forget after the PATCH commits. Nothing on assign, claim, release, start or cancel.
 
+**Assignment emails** (added Dec 1, after slice 3, at the desk's request): assign, claim and reassign now email the new assignee (unless they claimed it), the requester (unless they made the change or are the new or previous assignee) and, on a reassign, the previous assignee (unless they made the change). Still nothing on release, start or cancel. Subjects, wording and code: `docs/email-notifications-setup.md`, "Assignment emails".
+
 ## 6. New Story form hint
 
 Under the `VisualAddRow` in `StoryForm`'s create view, a muted line: "Need the desk to produce a visual? Save the story, then use Request a visual." Shown only when `VISUAL_REQUESTS_ENABLED`, since otherwise it names a button that doesn't exist. Add Visual and Request a visual on the story page stay exactly as they are, with no renaming.

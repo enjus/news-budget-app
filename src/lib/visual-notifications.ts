@@ -83,6 +83,64 @@ function linksRow(visual: { links?: readonly string[] | null; dataUrl?: string |
   }
 }
 
+/** The subject's name for a request: its story's slug, or the start of its description when standalone. */
+function requestName(v: { type: string; description: string | null; story: { slug: string } | null }): string {
+  return v.story
+    ? v.story.slug
+    : truncateAtWord(v.description || `${typeLabel(v.type)} request`, STANDALONE_SUBJECT_MAX)
+}
+
+type RequestDetails = Pick<
+  VisualRequestEmailInput,
+  "type" | "priority" | "description" | "eventDateTime" | "location" | "deadline" | "notes" | "links" | "dataUrl"
+>
+
+/**
+ * The request's details as rows, shared by the desk and assignee emails. The
+ * desk email shows Priority only when urgent; the assignee's always shows it.
+ */
+function requestDetailRows(v: RequestDetails, opts: { alwaysPriority: boolean }): Row[] {
+  const urgent = v.priority === "URGENT"
+  return [
+    row("Type", typeLabel(v.type)),
+    urgent || opts.alwaysPriority ? row("Priority", urgent ? "Urgent" : "Normal") : null,
+    row("What's needed", v.description),
+    row("Event", v.eventDateTime ? formatPubDate(v.eventDateTime, false) : null),
+    row("Location", v.location),
+    row("Needed by", v.deadline ? formatPubDate(v.deadline, false) : null),
+    linksRow(v),
+    row("Notes", v.notes),
+  ].filter((r): r is Row => r !== null)
+}
+
+/** Story line (if any), rows, an optional closing line, then the request and story links: text and HTML. */
+function noticeBody(
+  lead: string,
+  story: { id: string; slug: string; budgetLine: string } | null,
+  rows: Row[],
+  closing: string | null,
+  requestId: string,
+): { text: string; html: string } {
+  const requestLink = `${APP_URL}/requests/${requestId}`
+  const storyLink = story ? `${APP_URL}/stories/${story.id}` : null
+  const text =
+    `${lead}\n\n` +
+    (story ? `${story.slug}: ${story.budgetLine}\n\n` : "") +
+    rows.map(rowText).join("\n") +
+    (closing ? `${rows.length ? "\n\n" : ""}${closing}` : "") +
+    `\n\nView the request: ${requestLink}` +
+    (storyLink ? `\nView the story: ${storyLink}` : "")
+  const html =
+    `<p>${escapeHtml(lead)}</p>` +
+    (story ? `<p><strong>${escapeHtml(story.slug)}:</strong> ${escapeHtml(story.budgetLine)}</p>` : "") +
+    rows.map((r) => `<p><strong>${escapeHtml(r.label)}:</strong> ${r.html}</p>`).join("") +
+    (closing ? `<p>${escapeHtml(closing)}</p>` : "") +
+    `<p><a href="${requestLink}">View the request in the News Budget</a>` +
+    (storyLink ? ` · <a href="${storyLink}">View the story</a>` : "") +
+    `</p>`
+  return { text, html }
+}
+
 /**
  * The desk email for a newly filed request. Same shape as the story-update
  * email in notifications.ts: a one-line lead, the slug and budget line, the
@@ -112,16 +170,7 @@ export function visualRequestEmail(v: VisualRequestEmailInput): EmailContent {
   const requestLink = `${APP_URL}/requests/${v.id}`
   const storyLink = story ? `${APP_URL}/stories/${story.id}` : null
 
-  const rows: Row[] = [
-    row("Type", label),
-    urgent ? row("Priority", "Urgent") : null,
-    row("What's needed", v.description),
-    row("Event", v.eventDateTime ? formatPubDate(v.eventDateTime, false) : null),
-    row("Location", v.location),
-    row("Needed by", v.deadline ? formatPubDate(v.deadline, false) : null),
-    linksRow(v),
-    row("Notes", v.notes),
-  ].filter((r): r is Row => r !== null)
+  const rows = requestDetailRows(v, { alwaysPriority: false })
 
   const text =
     `${lead}\n\n` +
@@ -334,6 +383,117 @@ export function requesterNoticeEmail(v: RequesterNoticeInput): EmailContent | nu
     `</p>`
 
   return { subject, text, html }
+}
+
+// ─── Assignment notices (assign / claim / reassign) ───────────────────────────
+//
+// Added after slice 3 at the desk's request (Ryan, Dec 1): assigning a request
+// emails the new assignee, the requester and, on a reassign, the previous
+// assignee. Nothing on start or release. Calendar invites stay in slice 4.
+
+/** A person as the assignment rule sees them: their Person id plus the notifiableEmail() fields. */
+export interface AssignNoticePerson extends NotifiablePerson {
+  id: string
+}
+
+/** Who gets which assignment email; null means that email isn't sent. */
+export interface AssignNoticeRecipients {
+  /** "assigned to you": the new assignee, unless they assigned themselves (a claim). */
+  assignee: string | null
+  /** "assigned": the requester, unless they made the change, are the new assignee, or are the previous one. */
+  requester: string | null
+  /** "reassigned": the previous assignee on a reassign, unless they made the change. */
+  previousAssignee: string | null
+}
+
+/**
+ * Who to email when a request gets a new assignee (REQUESTED → ASSIGNED, a
+ * claim, or a reassign). Every recipient goes through notifiableEmail(), and
+ * nobody is emailed about a change they made: `actorPersonId` is the session's
+ * personId (null for an unlinked account, which never matches).
+ *
+ * The requester is also skipped when they're the previous assignee: their
+ * "reassigned" email already says who has it now, so one email covers both.
+ */
+export function assignNoticeRecipients(
+  v: {
+    requestedBy: AssignNoticePerson | null
+    assignee: AssignNoticePerson
+    previousAssignee: AssignNoticePerson | null
+  },
+  actorPersonId: string | null,
+): AssignNoticeRecipients {
+  const isActor = (p: { id: string }) => actorPersonId !== null && p.id === actorPersonId
+  const { requestedBy, assignee } = v
+  // A "previous" assignee who is the new one isn't a reassign.
+  const previous = v.previousAssignee && v.previousAssignee.id !== assignee.id ? v.previousAssignee : null
+
+  return {
+    assignee: isActor(assignee) ? null : notifiableEmail(assignee),
+    requester:
+      !requestedBy || isActor(requestedBy) || requestedBy.id === assignee.id || requestedBy.id === previous?.id
+        ? null
+        : notifiableEmail(requestedBy),
+    previousAssignee: !previous || isActor(previous) ? null : notifiableEmail(previous),
+  }
+}
+
+/** What the assignment emails need: the request, its story, the people's names and who made the change. */
+export interface AssignNoticeInput extends RequestDetails {
+  id: string
+  story: { id: string; slug: string; budgetLine: string } | null
+  requestedBy: { name: string } | null
+  assignee: { id: string; name: string }
+  /** Who made the change, and their Person id (null when unlinked): a claim is actor = assignee. */
+  actor: { personId: string | null; name: string }
+}
+
+function isClaim(v: AssignNoticeInput): boolean {
+  return v.actor.personId !== null && v.actor.personId === v.assignee.id
+}
+
+/**
+ * The new assignee's email: who assigned it and the full request, as the desk
+ * saw it when it was filed (with Priority always shown and the requester named).
+ */
+export function assigneeNoticeEmail(v: AssignNoticeInput): EmailContent {
+  const label = typeLabel(v.type)
+  const noun = label.toLowerCase()
+  // Urgent goes right after the prefix, as in the desk email, so inbox rules still match.
+  const urgent = v.priority === "URGENT" ? " URGENT" : ""
+  const subject = `Visuals Request${urgent} assigned to you (${label}): ${requestName(v)}`
+  const lead =
+    `${v.actor.name} assigned you a ${noun} request in the News Budget.` +
+    (v.story ? "" : " It isn't attached to a story yet.")
+  const rows = [
+    ...requestDetailRows(v, { alwaysPriority: true }),
+    row("Requested by", v.requestedBy?.name),
+  ].filter((r): r is Row => r !== null)
+  return { subject, ...noticeBody(lead, v.story, rows, null, v.id) }
+}
+
+/** The requester's email: who has their request now, and who assigned it unless it was claimed. */
+export function requesterAssignedEmail(v: AssignNoticeInput): EmailContent {
+  const label = typeLabel(v.type)
+  const noun = label.toLowerCase()
+  const subject = `Visuals Request assigned (${label}): ${requestName(v)}`
+  const lead = isClaim(v)
+    ? `${v.assignee.name} picked up your ${noun} request.`
+    : `${v.actor.name} assigned your ${noun} request to ${v.assignee.name}.`
+  const rows = [row("You asked for", v.description), linksRow(v)].filter((r): r is Row => r !== null)
+  return { subject, ...noticeBody(lead, v.story, rows, null, v.id) }
+}
+
+/** The previous assignee's email on a reassign: it's someone else's now; nothing for them to do. */
+export function previousAssigneeEmail(v: AssignNoticeInput): EmailContent {
+  const label = typeLabel(v.type)
+  const noun = label.toLowerCase()
+  const subject = `Visuals Request reassigned (${label}): ${requestName(v)}`
+  const lead = isClaim(v)
+    ? `A ${noun} request assigned to you was taken over by ${v.assignee.name}.`
+    : `${v.actor.name} reassigned a ${noun} request you had to ${v.assignee.name}.`
+  const rows = [row("What's needed", v.description)].filter((r): r is Row => r !== null)
+  return { subject, ...noticeBody(lead, v.story, rows, "No action is needed from you.", v.id) }
 }
 
 // ─── Senders ──────────────────────────────────────────────────────────────────

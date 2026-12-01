@@ -55,7 +55,19 @@ When a request is **declined** or **delivered** (`PATCH /api/visuals/[id]`), its
 - Declined: `Visuals Request declined (Photo): {slug}`, with who declined it, the reason, and "talk to the visuals desk or file a new request".
 - Delivered: `Visuals Request delivered (Photo): {slug}`, with who delivered it. A standalone delivered request adds a nudge to attach it to a story.
 
-Both list the request's links under what was asked for, in the same format and with the same href rule as the desk email. A standalone request's subject uses the start of its description, like the desk email. Both link to the request page and, for a story request, the story. The requester must pass `notifiableEmail()`, and nothing is sent when they made the change themselves. Nothing is sent on assign, claim, release, start, or cancel. Code: `requesterNoticeRecipient()` / `requesterNoticeEmail()` in `src/lib/visual-notifications.ts`, sent by `notifyRequesterOfOutcome()` in `src/lib/visual-requester-notify-server.ts`. To test locally, the requester needs `isStaff = true` (see below).
+Both list the request's links under what was asked for, in the same format and with the same href rule as the desk email. A standalone request's subject uses the start of its description, like the desk email. Both link to the request page and, for a story request, the story. The requester must pass `notifiableEmail()`, and nothing is sent when they made the change themselves. Assigning sends its own emails (next section). Nothing is sent on release, start, or cancel. Code: `requesterNoticeRecipient()` / `requesterNoticeEmail()` in `src/lib/visual-notifications.ts`, sent by `notifyRequesterOfOutcome()` in `src/lib/visual-requester-notify-server.ts`. To test locally, the requester needs `isStaff = true` (see below).
+
+### Assignment emails: assign, claim, reassign
+
+When a request gets a new assignee (`PATCH /api/visuals/[id]`: the desk assigns it, someone claims it, or the desk reassigns it), up to three people are emailed, fire-and-forget after the change is saved:
+
+| Who | Subject | Says | Skipped when |
+|---|---|---|---|
+| New assignee | `Visuals Request assigned to you (Photo): {slug}`, or `Visuals Request URGENT assigned to you (Photo): {slug}` for urgent requests | Who assigned it, the slug and budget line, then type, priority (always shown), what's needed, event, location, needed-by, links, notes and the requester | They assigned it to themselves (a claim) |
+| Requester | `Visuals Request assigned (Photo): {slug}` | Who has it ("Sam Okafor assigned your photo request to Beth Nakamura", or "Beth Nakamura picked up your photo request" for a claim) and what they asked for | They made the change, they're the new assignee, or they're the previous assignee (their "reassigned" email already says who has it) |
+| Previous assignee, on a reassign only | `Visuals Request reassigned (Photo): {slug}` | Who it went to, and that no action is needed | They made the change |
+
+All three link to the request page and, for a story request, the story. A standalone request's subject uses the start of its description, like the others. Every recipient must pass `notifiableEmail()`, and the person who made the change is never emailed (compared by Person id, so an account with no linked Person never matches). The sender re-reads the row and sends nothing if the assignee has changed again since. Nothing is sent on start or release; calendar invites are slice 4. Code: `assignNoticeRecipients()`, `assigneeNoticeEmail()`, `requesterAssignedEmail()` and `previousAssigneeEmail()` in `src/lib/visual-notifications.ts`, sent by `notifyVisualAssignment()` in `src/lib/visual-assign-notify-server.ts`.
 
 ### Story-delete notices to visual assignees
 
@@ -73,6 +85,7 @@ Code: `notifyVisualAssigneesOfStoryDelete()` in `src/lib/visual-notifications.ts
 | `src/lib/visual-notifications.ts` | Email builders; `notifyVisualAssigneesOfStoryDelete()` — assignee notice when a story with assigned visuals is deleted |
 | `src/lib/visual-desk-routing-server.ts` | `notifyVisualDesk()` — desk email when a visual is requested, reading `/admin/visual-requests` routing first |
 | `src/lib/visual-requester-notify-server.ts` | `notifyRequesterOfOutcome()` — requester email when a request is declined or delivered |
+| `src/lib/visual-assign-notify-server.ts` | `notifyVisualAssignment()` — assignee, requester and previous-assignee emails when a request is assigned, claimed or reassigned |
 
 ## Local Testing
 
@@ -89,7 +102,7 @@ SMTP_PORT=1025
 
 Open http://localhost:8025 to view captured emails.
 
-**Seeded people aren't staff.** Every notification recipient must pass `notifiableEmail()` (active, `isStaff: true`, with an email), and `prisma/seed.ts` creates people with `isStaff` false. To test story-update, comment, or story-delete emails locally, set `isStaff = true` (and an email) on the assignee first, e.g. in Prisma Studio or with `UPDATE "Person" SET "isStaff" = true WHERE id = '...'`. The visual-request desk email is unaffected: its recipients come from `/admin/visual-requests` or the `VISUAL_REQUEST_EMAILS_*` variables, not from people.
+**Seeded people aren't staff.** Every notification recipient must pass `notifiableEmail()` (active, `isStaff: true`, with an email), and `prisma/seed.ts` creates people with `isStaff` false. To test story-update, comment, story-delete, requester or assignment emails locally, set `isStaff = true` (and an email) on the assignee first, e.g. in Prisma Studio or with `UPDATE "Person" SET "isStaff" = true WHERE id = '...'`. The visual-request desk email is unaffected: its recipients come from `/admin/visual-requests` or the `VISUAL_REQUEST_EMAILS_*` variables, not from people.
 
 ## Server Requirements
 
