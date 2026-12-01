@@ -9,6 +9,7 @@ import {
   requestListWhere,
   isDefaultFilters,
   isStatusChipActive,
+  matchedStatuses,
   toggleStatusChip,
   toggleTypeFilter,
   type RequestFilters,
@@ -95,10 +96,30 @@ describe("requestListWhere", () => {
   it("applies the window to the closed part of a mixed list only", () => {
     expect(requestListWhere(filters("status=ASSIGNED,DELIVERED"), ctx)).toEqual({
       AND: [{ OR: [
-        { status: { in: ["ASSIGNED"] } },
+        { status: { in: ["ASSIGNED", "IN_PROGRESS"] } },
         { status: { in: ["DELIVERED"] }, updatedAt: { gte: CUTOFF } },
       ] }],
     })
+  })
+
+  it("the Assigned chip matches ASSIGNED and IN_PROGRESS (has an assignee, still open)", () => {
+    expect(requestListWhere(filters("status=ASSIGNED"), ctx)).toEqual({
+      AND: [{ status: { in: ["ASSIGNED", "IN_PROGRESS"] } }],
+    })
+  })
+
+  it("In progress alone stays IN_PROGRESS only", () => {
+    expect(requestListWhere(filters("status=IN_PROGRESS"), ctx)).toEqual({
+      AND: [{ status: { in: ["IN_PROGRESS"] } }],
+    })
+  })
+
+  it("Assigned plus In progress lists each status once", () => {
+    for (const s of ["status=ASSIGNED,IN_PROGRESS", "status=IN_PROGRESS,ASSIGNED"]) {
+      expect(requestListWhere(filters(s), ctx), s).toEqual({
+        AND: [{ status: { in: ["ASSIGNED", "IN_PROGRESS"] } }],
+      })
+    }
   })
 
   it("never includes PLANNED, whatever the filter", () => {
@@ -227,5 +248,60 @@ describe("dashboard chips", () => {
     const f: RequestFilters = { ...D, assignee: "me", placement: "unplaced" }
     expect(toggleStatusChip(f, "closed")).toMatchObject({ assignee: "me", placement: "unplaced" })
     expect(toggleTypeFilter(f, "MAP")).toMatchObject({ assignee: "me", placement: "unplaced" })
+  })
+
+  // The page derives both the highlight and the query from the URL it just
+  // wrote (Elliot's report, Dec 1). Replay his clicks through the URL, the way
+  // RequestsView does, and check the highlight follows each click, not the one before.
+  it("after each click, through the URL, exactly the clicked chip is highlighted", () => {
+    const chips = ["open", "REQUESTED", "ASSIGNED", "IN_PROGRESS", "DELIVERED", "DECLINED", "CANCELED", "closed"] as const
+    const highlighted = (f: RequestFilters) => chips.filter((c) => isStatusChipActive(f, c))
+    const click = (f: RequestFilters, chip: (typeof chips)[number]) => filters(requestFiltersToQuery(toggleStatusChip(f, chip)))
+
+    let f = D
+    expect(highlighted(f)).toEqual(["open"])
+    f = click(f, "ASSIGNED")
+    expect(highlighted(f)).toEqual(["ASSIGNED"])
+    f = click(f, "ASSIGNED")
+    expect(highlighted(f)).toEqual(["open"])
+    f = click(f, "IN_PROGRESS")
+    expect(highlighted(f)).toEqual(["IN_PROGRESS"])
+    f = click(f, "open")
+    expect(highlighted(f)).toEqual(["open"])
+  })
+
+  it("the Assigned chip stays one chip: selecting it doesn't also highlight In progress", () => {
+    const f = filters(requestFiltersToQuery(toggleStatusChip(D, "ASSIGNED")))
+    expect(requestFiltersToQuery(f)).toBe("status=ASSIGNED")
+    expect(isStatusChipActive(f, "IN_PROGRESS")).toBe(false)
+  })
+
+  it("type and people chips follow the URL the same way", () => {
+    let f = filters(requestFiltersToQuery(toggleTypeFilter(D, "PHOTO")))
+    expect(f.types).toEqual(["PHOTO"])
+    f = filters(requestFiltersToQuery(toggleTypeFilter(f, "PHOTO")))
+    expect(f.types).toEqual([])
+    f = filters(requestFiltersToQuery({ ...D, assignee: "none" }))
+    expect(f.assignee).toBe("none")
+  })
+})
+
+describe("matchedStatuses", () => {
+  it("open, closed and an empty list are unchanged", () => {
+    expect(matchedStatuses("open")).toEqual(["REQUESTED", "ASSIGNED", "IN_PROGRESS"])
+    expect(matchedStatuses("closed")).toEqual(["DELIVERED", "DECLINED", "CANCELED"])
+    expect(matchedStatuses([])).toEqual(["REQUESTED", "ASSIGNED", "IN_PROGRESS", "DELIVERED", "DECLINED", "CANCELED"])
+  })
+
+  it("widens ASSIGNED to IN_PROGRESS, in lifecycle order, without duplicates", () => {
+    expect(matchedStatuses(["ASSIGNED"])).toEqual(["ASSIGNED", "IN_PROGRESS"])
+    expect(matchedStatuses(["IN_PROGRESS", "ASSIGNED"])).toEqual(["ASSIGNED", "IN_PROGRESS"])
+    expect(matchedStatuses(["DELIVERED", "ASSIGNED", "REQUESTED"])).toEqual(["REQUESTED", "ASSIGNED", "IN_PROGRESS", "DELIVERED"])
+  })
+
+  it("leaves every other status matching only itself", () => {
+    for (const s of ["REQUESTED", "IN_PROGRESS", "DELIVERED", "DECLINED", "CANCELED"] as const) {
+      expect(matchedStatuses([s]), s).toEqual([s])
+    }
   })
 })

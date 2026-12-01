@@ -145,6 +145,23 @@ export function toggleTypeFilter(filters: RequestFilters, type: VisualTypeValue)
   return { ...filters, types: VISUAL_TYPES.filter((t) => next.includes(t)) }
 }
 
+/**
+ * The statuses a filter value matches, in lifecycle order with no duplicates.
+ * In an explicit list, ASSIGNED means "has an assignee and is still open"
+ * (Elliot, Dec 1), so it matches IN_PROGRESS too; the URL keeps `ASSIGNED` and
+ * only the query widens. Every other status matches itself, and row badges
+ * still show each request's real status. Assigned + In progress is the same
+ * two statuses, not double.
+ */
+export function matchedStatuses(status: RequestFilters["status"]): readonly VisualStatus[] {
+  if (status === "open") return OPEN_REQUEST_STATUSES
+  if (status === "closed") return TERMINAL_STATUSES
+  if (status.length === 0) return REQUEST_STATUSES
+  const wanted = new Set<VisualStatus>(status)
+  if (wanted.has("ASSIGNED")) wanted.add("IN_PROGRESS")
+  return REQUEST_STATUSES.filter((s) => wanted.has(s))
+}
+
 export interface RequestListContext {
   /** `session.user.personId`; null for an unlinked account. */
   personId: string | null
@@ -153,16 +170,13 @@ export interface RequestListContext {
 
 /**
  * The Prisma `where` for these filters, or null when the answer is known to be
- * empty (an unlinked account asking for "me"). PLANNED rows are never listed:
+ * empty (an unlinked account asking for "me"). Statuses come from
+ * matchedStatuses(), so ASSIGNED includes IN_PROGRESS. PLANNED rows are never listed:
  * the dashboard is requests, not credits. Closed statuses only count when
  * updated within CLOSED_REQUEST_WINDOW_DAYS; open ones always count.
  */
 export function requestListWhere(filters: RequestFilters, ctx: RequestListContext): Prisma.VisualWhereInput | null {
-  const statuses: readonly VisualStatus[] =
-    filters.status === "open" ? OPEN_REQUEST_STATUSES
-    : filters.status === "closed" ? TERMINAL_STATUSES
-    : filters.status.length > 0 ? filters.status
-    : REQUEST_STATUSES
+  const statuses = matchedStatuses(filters.status)
 
   const open = statuses.filter((s) => !isTerminalStatus(s))
   const closed = statuses.filter((s) => isTerminalStatus(s))
