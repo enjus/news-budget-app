@@ -121,7 +121,7 @@ Attaching sends no email.
 
 **Filters**, kept in the URL query string so a filtered view survives reload and can be shared (pure `parseRequestFilters` / `requestFiltersToQuery`, tested):
 
-- Status: Open (default), then each status as a chip, plus "All closed".
+- Status: Open (default), then each status as a chip, plus "All closed". **Assigned means "has an assignee and still open"** (Elliot, Dec 1): the chip's URL value stays `status=ASSIGNED`, but `matchedStatuses()` widens it to ASSIGNED and IN_PROGRESS in the query, so a request that's been started still shows under Assigned. "In progress" stays IN_PROGRESS only, and selecting both lists each row once. Row status badges still show the real status.
 - Type: Photo, Graphic, Map, Video chips.
 - "Assigned to me", "Filed by me", "Unassigned".
 - "Unplaced only": requests with no story, the home for standalone requests and for visuals left behind by a story delete.
