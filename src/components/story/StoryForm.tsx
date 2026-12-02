@@ -31,6 +31,7 @@ import { useTags } from "@/lib/hooks/useTags"
 import { tagChipClass, humanizeTagKey } from "@/lib/tags"
 import { DateTimePicker } from "@/components/ui/date-time-picker"
 import { AddMeChip } from "@/components/people/AddMeChip"
+import { PersonBadge } from "@/components/people/PersonBadge"
 import { PersonPicker, type AssignmentRoleValue } from "@/components/people/PersonPicker"
 import { VisualAddRow, VISUAL_TYPE_LABELS, visualRequestBody, type NewVisual } from "./VisualSection"
 import type { StoryWithRelations } from "@/types/index"
@@ -454,28 +455,17 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
           {(pendingAssignments.length > 0 || showAddMe) && (
             <div className="flex flex-wrap gap-2">
               {pendingAssignments.map((a, i) => (
-                <span
-                  key={i}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-secondary px-2.5 py-1 text-sm font-medium"
-                >
-                  {displayName(a.person.name)}
-                  <span className="text-muted-foreground/70">
-                    · {PERSON_ROLE_LABELS[a.role] ?? a.role}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setPendingAssignments((prev) => prev.filter((_, j) => j !== i))}
-                    className="ml-0.5 rounded text-muted-foreground/60 hover:text-foreground"
-                    aria-label="Remove"
-                  >
-                    <X className="size-3" />
-                  </button>
-                </span>
+                <PersonBadge
+                  key={`${a.person.id}-${a.role}`}
+                  person={a.person}
+                  role={PERSON_ROLE_LABELS[a.role] ?? a.role}
+                  onRemove={() => setPendingAssignments((prev) => prev.filter((_, j) => j !== i))}
+                />
               ))}
               {showAddMe && (
                 <AddMeChip
-                  className="rounded-md"
                   onClick={handleAddMe}
+                  role={myDefaultRole ? (PERSON_ROLE_LABELS[toAssignmentRole(myDefaultRole)] ?? toAssignmentRole(myDefaultRole)) : undefined}
                 />
               )}
             </div>
