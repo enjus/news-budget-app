@@ -9,7 +9,6 @@ import { toast } from "sonner"
 import { useUnsavedChangesWarning } from "@/lib/hooks/useUnsavedChangesWarning"
 import { VISUAL_REQUESTS_ENABLED } from "@/lib/features"
 import { X, Plus } from "lucide-react"
-import { UserPlus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -31,6 +30,7 @@ import { STORY_STATUS_LABELS, PERSON_ROLE_LABELS, todayString, canEditPrint, toA
 import { useTags } from "@/lib/hooks/useTags"
 import { tagChipClass, humanizeTagKey } from "@/lib/tags"
 import { DateTimePicker } from "@/components/ui/date-time-picker"
+import { AddMeChip } from "@/components/people/AddMeChip"
 import { PersonPicker, type AssignmentRoleValue } from "@/components/people/PersonPicker"
 import { VisualAddRow, VISUAL_TYPE_LABELS, visualRequestBody, type NewVisual } from "./VisualSection"
 import type { StoryWithRelations } from "@/types/index"
@@ -367,6 +367,20 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
   const myPersonId = session?.user?.personId
   const myDefaultRole = session?.user?.personDefaultRole
   const alreadyAssignedMe = myPersonId ? assignedIds.includes(myPersonId) : true
+  const showAddMe = !!myPersonId && !!myDefaultRole && !alreadyAssignedMe
+
+  async function handleAddMe() {
+    if (!myPersonId || !myDefaultRole) return
+    try {
+      const res = await fetch(apiPath(`/api/people/${myPersonId}`))
+      if (!res.ok) throw new Error("Could not load your profile")
+      const person = await res.json()
+      const role = toAssignmentRole(myDefaultRole) as AssignmentRoleValue
+      setPendingAssignments((prev) => [...prev, { person, role }])
+    } catch {
+      toast.error("Could not add you — profile not found")
+    }
+  }
 
   const submitButton = (
     <Button type="submit" disabled={isSubmitting}>
@@ -437,7 +451,7 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
       {!isEdit && (
         <div className="space-y-2">
           <Label>People</Label>
-          {pendingAssignments.length > 0 && (
+          {(pendingAssignments.length > 0 || showAddMe) && (
             <div className="flex flex-wrap gap-2">
               {pendingAssignments.map((a, i) => (
                 <span
@@ -458,6 +472,12 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
                   </button>
                 </span>
               ))}
+              {showAddMe && (
+                <AddMeChip
+                  className="rounded-md"
+                  onClick={handleAddMe}
+                />
+              )}
             </div>
           )}
           <div className="flex items-center gap-2">
@@ -468,27 +488,6 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
               excludeIds={assignedIds}
               label="Add person"
             />
-            {myPersonId && myDefaultRole && !alreadyAssignedMe && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={async () => {
-                  try {
-                    const res = await fetch(apiPath(`/api/people/${myPersonId}`))
-                    if (!res.ok) throw new Error("Could not load your profile")
-                    const person = await res.json()
-                    const role = toAssignmentRole(myDefaultRole) as AssignmentRoleValue
-                    setPendingAssignments((prev) => [...prev, { person, role }])
-                  } catch {
-                    toast.error("Could not add you — profile not found")
-                  }
-                }}
-              >
-                <UserPlus className="size-3.5 mr-1.5" />
-                Add me
-              </Button>
-            )}
           </div>
         </div>
       )}

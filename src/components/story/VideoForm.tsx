@@ -6,7 +6,7 @@ import { useForm, Controller } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { toast } from "sonner"
 import { useUnsavedChangesWarning } from "@/lib/hooks/useUnsavedChangesWarning"
-import { Check, ChevronsUpDown, UserPlus, X } from "lucide-react"
+import { Check, ChevronsUpDown, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -39,6 +39,7 @@ import {
 import { useSession } from "next-auth/react"
 import { STORY_STATUS_LABELS, PERSON_ROLE_LABELS, cn, displayName, todayString, toAssignmentRole } from "@/lib/utils"
 import { DateTimePicker } from "@/components/ui/date-time-picker"
+import { AddMeChip } from "@/components/people/AddMeChip"
 import { PersonPicker, VIDEO_ROLE_PRIORITY, VIDEO_DEFAULT_ROLE, type AssignmentRoleValue } from "@/components/people/PersonPicker"
 import { apiPath } from "@/lib/api-path"
 interface StoryPickerItem { id: string; slug: string; budgetLine: string }
@@ -310,6 +311,20 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
   const myPersonId = session?.user?.personId
   const myDefaultRole = session?.user?.personDefaultRole
   const alreadyAssignedMe = myPersonId ? assignedIds.includes(myPersonId) : true
+  const showAddMe = !!myPersonId && !!myDefaultRole && !alreadyAssignedMe
+
+  async function handleAddMe() {
+    if (!myPersonId || !myDefaultRole) return
+    try {
+      const res = await fetch(apiPath(`/api/people/${myPersonId}`))
+      if (!res.ok) throw new Error("Could not load your profile")
+      const person = await res.json()
+      const role = toAssignmentRole(myDefaultRole) as AssignmentRoleValue
+      setPendingAssignments((prev) => [...prev, { person, role }])
+    } catch {
+      toast.error("Could not add you — profile not found")
+    }
+  }
 
   const submitButton = (
     <Button type="submit" disabled={isSubmitting}>
@@ -380,7 +395,7 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
       {!isEdit && (
         <div className="space-y-2">
           <Label>People</Label>
-          {pendingAssignments.length > 0 && (
+          {(pendingAssignments.length > 0 || showAddMe) && (
             <div className="flex flex-wrap gap-2">
               {pendingAssignments.map((a, i) => (
                 <span
@@ -401,6 +416,12 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
                   </button>
                 </span>
               ))}
+              {showAddMe && (
+                <AddMeChip
+                  className="rounded-md"
+                  onClick={handleAddMe}
+                />
+              )}
             </div>
           )}
           <div className="flex items-center gap-2">
@@ -413,27 +434,6 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
               defaultRole={VIDEO_DEFAULT_ROLE}
               label="Add person"
             />
-            {myPersonId && myDefaultRole && !alreadyAssignedMe && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={async () => {
-                  try {
-                    const res = await fetch(apiPath(`/api/people/${myPersonId}`))
-                    if (!res.ok) throw new Error("Could not load your profile")
-                    const person = await res.json()
-                    const role = toAssignmentRole(myDefaultRole) as AssignmentRoleValue
-                    setPendingAssignments((prev) => [...prev, { person, role }])
-                  } catch {
-                    toast.error("Could not add you — profile not found")
-                  }
-                }}
-              >
-                <UserPlus className="size-3.5 mr-1.5" />
-                Add me
-              </Button>
-            )}
           </div>
         </div>
       )}
