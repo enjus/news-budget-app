@@ -26,16 +26,16 @@ import {
   type CreateStoryInput,
 } from "@/lib/validations"
 import { format } from "date-fns"
-import { STORY_STATUS_LABELS, PERSON_ROLE_LABELS, todayString, canEditPrint, toAssignmentRole, cn, displayName, BUILTIN_INDICATORS } from "@/lib/utils"
+import { STORY_STATUS_LABELS, PERSON_ROLE_LABELS, todayString, canEditPrint, cn, displayName, BUILTIN_INDICATORS } from "@/lib/utils"
 import { useTags } from "@/lib/hooks/useTags"
 import { tagChipClass, humanizeTagKey } from "@/lib/tags"
 import { DateTimePicker } from "@/components/ui/date-time-picker"
 import { AddMeChip } from "@/components/people/AddMeChip"
+import { usePendingAddMe, type PendingAssignment } from "@/lib/hooks/usePendingAddMe"
 import { PersonBadge } from "@/components/people/PersonBadge"
-import { PersonPicker, type AssignmentRoleValue } from "@/components/people/PersonPicker"
+import { PersonPicker } from "@/components/people/PersonPicker"
 import { VisualAddRow, VISUAL_TYPE_LABELS, visualRequestBody, type NewVisual } from "./VisualSection"
 import type { StoryWithRelations } from "@/types/index"
-import type { Person } from "@/types/index"
 import { apiPath } from "@/lib/api-path"
 
 const STATUS_OPTIONS = [
@@ -62,11 +62,6 @@ interface StoryFormProps {
   story?: StoryWithRelations
   initialValues?: StoryFormInitialValues
   onSuccess?: (id: string) => void
-}
-
-interface PendingAssignment {
-  person: Person
-  role: AssignmentRoleValue
 }
 
 function toLocalDateValue(date: Date | string | null | undefined): string {
@@ -364,24 +359,7 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
 
   const assignedIds = pendingAssignments.map((a) => a.person.id)
 
-  // "Add me" — available when session user has a linked Person and isn't already assigned
-  const myPersonId = session?.user?.personId
-  const myDefaultRole = session?.user?.personDefaultRole
-  const alreadyAssignedMe = myPersonId ? assignedIds.includes(myPersonId) : true
-  const showAddMe = !!myPersonId && !!myDefaultRole && !alreadyAssignedMe
-
-  async function handleAddMe() {
-    if (!myPersonId || !myDefaultRole) return
-    try {
-      const res = await fetch(apiPath(`/api/people/${myPersonId}`))
-      if (!res.ok) throw new Error("Could not load your profile")
-      const person = await res.json()
-      const role = toAssignmentRole(myDefaultRole) as AssignmentRoleValue
-      setPendingAssignments((prev) => [...prev, { person, role }])
-    } catch {
-      toast.error("Could not add you — profile not found")
-    }
-  }
+  const addMe = usePendingAddMe(pendingAssignments, setPendingAssignments)
 
   const submitButton = (
     <Button type="submit" disabled={isSubmitting}>
@@ -452,7 +430,7 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
       {!isEdit && (
         <div className="space-y-2">
           <Label>People</Label>
-          {(pendingAssignments.length > 0 || showAddMe) && (
+          {(pendingAssignments.length > 0 || addMe.showAddMe) && (
             <div className="flex flex-wrap gap-2">
               {pendingAssignments.map((a, i) => (
                 <PersonBadge
@@ -462,10 +440,11 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
                   onRemove={() => setPendingAssignments((prev) => prev.filter((_, j) => j !== i))}
                 />
               ))}
-              {showAddMe && (
+              {addMe.showAddMe && (
                 <AddMeChip
-                  onClick={handleAddMe}
-                  role={myDefaultRole ? (PERSON_ROLE_LABELS[toAssignmentRole(myDefaultRole)] ?? toAssignmentRole(myDefaultRole)) : undefined}
+                  onClick={addMe.addMe}
+                  disabled={addMe.adding}
+                  role={addMe.roleLabel}
                 />
               )}
             </div>

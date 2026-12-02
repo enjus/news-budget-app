@@ -53,7 +53,7 @@ export function AssignmentSection({
   onUpdate,
   readOnly,
 }: AssignmentSectionProps) {
-  const { data: session } = useSession()
+  const { data: session, status: sessionStatus } = useSession()
   const [isAdding, setIsAdding] = useState(false)
   const { roles, defaultRole } = ROLE_CONFIG[parentType]
 
@@ -153,7 +153,9 @@ export function AssignmentSection({
             />
           )}
         </div>
-      ) : (
+      ) : sessionStatus === "loading" && !readOnly ? null : (
+        // Held back while the session loads, so it doesn't flash before the
+        // Add me chip takes its place.
         <p className="text-sm text-muted-foreground">No assignments yet.</p>
       )}
 
