@@ -6,7 +6,7 @@ import { useForm, Controller } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { toast } from "sonner"
 import { useUnsavedChangesWarning } from "@/lib/hooks/useUnsavedChangesWarning"
-import { Check, ChevronsUpDown, UserPlus, X } from "lucide-react"
+import { Check, ChevronsUpDown } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -36,19 +36,15 @@ import {
   updateVideoSchema,
   type CreateVideoInput,
 } from "@/lib/validations"
-import { useSession } from "next-auth/react"
-import { STORY_STATUS_LABELS, PERSON_ROLE_LABELS, cn, displayName, todayString, toAssignmentRole } from "@/lib/utils"
+import { STORY_STATUS_LABELS, PERSON_ROLE_LABELS, cn, todayString } from "@/lib/utils"
 import { DateTimePicker } from "@/components/ui/date-time-picker"
-import { PersonPicker, VIDEO_ROLE_PRIORITY, VIDEO_DEFAULT_ROLE, type AssignmentRoleValue } from "@/components/people/PersonPicker"
+import { AddMeChip } from "@/components/people/AddMeChip"
+import { usePendingAddMe, type PendingAssignment } from "@/lib/hooks/usePendingAddMe"
+import { PersonBadge } from "@/components/people/PersonBadge"
+import { PersonPicker, VIDEO_ROLE_PRIORITY, VIDEO_DEFAULT_ROLE } from "@/components/people/PersonPicker"
 import { apiPath } from "@/lib/api-path"
 interface StoryPickerItem { id: string; slug: string; budgetLine: string }
 import type { VideoWithRelations } from "@/types/index"
-import type { Person } from "@/types/index"
-
-interface PendingAssignment {
-  person: Person
-  role: AssignmentRoleValue
-}
 
 const STATUS_OPTIONS = [
   "DRAFT",
@@ -173,7 +169,6 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
     "This video hasn't been created yet. Leave the page and lose what you've entered?"
   )
 
-  const { data: session } = useSession()
   const { onBlur: slugOnBlur, ...slugRegister } = register("slug")
 
   const onlinePubDateTBD = watch("onlinePubDateTBD")
@@ -307,9 +302,7 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
 
   const assignedIds = pendingAssignments.map((a) => a.person.id)
 
-  const myPersonId = session?.user?.personId
-  const myDefaultRole = session?.user?.personDefaultRole
-  const alreadyAssignedMe = myPersonId ? assignedIds.includes(myPersonId) : true
+  const addMe = usePendingAddMe(pendingAssignments, setPendingAssignments)
 
   const submitButton = (
     <Button type="submit" disabled={isSubmitting}>
@@ -380,27 +373,23 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
       {!isEdit && (
         <div className="space-y-2">
           <Label>People</Label>
-          {pendingAssignments.length > 0 && (
+          {(pendingAssignments.length > 0 || addMe.showAddMe) && (
             <div className="flex flex-wrap gap-2">
               {pendingAssignments.map((a, i) => (
-                <span
-                  key={i}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-secondary px-2.5 py-1 text-sm font-medium"
-                >
-                  {displayName(a.person.name)}
-                  <span className="text-muted-foreground/70">
-                    · {PERSON_ROLE_LABELS[a.role] ?? a.role}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setPendingAssignments((prev) => prev.filter((_, j) => j !== i))}
-                    className="ml-0.5 rounded text-muted-foreground/60 hover:text-foreground"
-                    aria-label="Remove"
-                  >
-                    <X className="size-3" />
-                  </button>
-                </span>
+                <PersonBadge
+                  key={`${a.person.id}-${a.role}`}
+                  person={a.person}
+                  role={PERSON_ROLE_LABELS[a.role] ?? a.role}
+                  onRemove={() => setPendingAssignments((prev) => prev.filter((_, j) => j !== i))}
+                />
               ))}
+              {addMe.showAddMe && (
+                <AddMeChip
+                  onClick={addMe.addMe}
+                  disabled={addMe.adding}
+                  role={addMe.roleLabel}
+                />
+              )}
             </div>
           )}
           <div className="flex items-center gap-2">
@@ -413,27 +402,6 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
               defaultRole={VIDEO_DEFAULT_ROLE}
               label="Add person"
             />
-            {myPersonId && myDefaultRole && !alreadyAssignedMe && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={async () => {
-                  try {
-                    const res = await fetch(apiPath(`/api/people/${myPersonId}`))
-                    if (!res.ok) throw new Error("Could not load your profile")
-                    const person = await res.json()
-                    const role = toAssignmentRole(myDefaultRole) as AssignmentRoleValue
-                    setPendingAssignments((prev) => [...prev, { person, role }])
-                  } catch {
-                    toast.error("Could not add you — profile not found")
-                  }
-                }}
-              >
-                <UserPlus className="size-3.5 mr-1.5" />
-                Add me
-              </Button>
-            )}
           </div>
         </div>
       )}

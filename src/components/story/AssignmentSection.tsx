@@ -3,9 +3,8 @@
 import { useState } from "react"
 import { useSession } from "next-auth/react"
 import { toast } from "sonner"
-import { UserPlus } from "lucide-react"
-import { Button } from "@/components/ui/button"
 import { PersonBadge } from "@/components/people/PersonBadge"
+import { AddMeChip } from "@/components/people/AddMeChip"
 import { PersonPicker, VIDEO_ROLE_PRIORITY, VIDEO_DEFAULT_ROLE, type AssignmentRoleValue } from "@/components/people/PersonPicker"
 import { PERSON_ROLE_LABELS, toAssignmentRole, displayName } from "@/lib/utils"
 import type { AssignmentWithPerson, VideoAssignmentWithPerson, Person } from "@/types/index"
@@ -54,7 +53,7 @@ export function AssignmentSection({
   onUpdate,
   readOnly,
 }: AssignmentSectionProps) {
-  const { data: session } = useSession()
+  const { data: session, status: sessionStatus } = useSession()
   const [isAdding, setIsAdding] = useState(false)
   const { roles, defaultRole } = ROLE_CONFIG[parentType]
 
@@ -104,11 +103,14 @@ export function AssignmentSection({
   const myDefaultRole = session?.user?.personDefaultRole
   const alreadyAssignedMe = myPersonId ? assignedIds.includes(myPersonId) : true
 
+  const myRole = myDefaultRole ? (toAssignmentRole(myDefaultRole) as AssignmentRoleValue) : null
+  const showAddMe = !readOnly && !!myPersonId && !!myRole && !alreadyAssignedMe
+
   async function handleAddMe() {
-    if (!myPersonId || !myDefaultRole) return
+    if (!myPersonId || !myRole) return
+    const role = myRole
     setIsAdding(true)
     try {
-      const role = toAssignmentRole(myDefaultRole) as AssignmentRoleValue
       const res = await fetch(assignmentsPath, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -133,7 +135,7 @@ export function AssignmentSection({
         Assignments
       </h3>
 
-      {assignments.length > 0 ? (
+      {assignments.length > 0 || showAddMe ? (
         <div className="flex flex-wrap gap-2">
           {assignments.map((assignment) => (
             <PersonBadge
@@ -143,33 +145,28 @@ export function AssignmentSection({
               onRemove={readOnly ? undefined : () => handleRemove(assignment.personId, assignment.role)}
             />
           ))}
+          {showAddMe && myRole && (
+            <AddMeChip
+              onClick={handleAddMe}
+              disabled={isAdding}
+              role={PERSON_ROLE_LABELS[myRole] ?? myRole}
+            />
+          )}
         </div>
-      ) : (
+      ) : sessionStatus === "loading" && !readOnly ? null : (
+        // Held back while the session loads, so it doesn't flash before the
+        // Add me chip takes its place.
         <p className="text-sm text-muted-foreground">No assignments yet.</p>
       )}
 
       {!readOnly && (
-        <div className="flex items-center gap-2">
-          <PersonPicker
-            onSelect={handleAdd}
-            excludeIds={assignedIds}
-            roles={roles}
-            defaultRole={defaultRole}
-            label={isAdding ? "Adding..." : "Add person"}
-          />
-          {myPersonId && myDefaultRole && !alreadyAssignedMe && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={isAdding}
-              onClick={handleAddMe}
-            >
-              <UserPlus className="size-3.5 mr-1.5" />
-              Add me
-            </Button>
-          )}
-        </div>
+        <PersonPicker
+          onSelect={handleAdd}
+          excludeIds={assignedIds}
+          roles={roles}
+          defaultRole={defaultRole}
+          label={isAdding ? "Adding..." : "Add person"}
+        />
       )}
     </div>
   )
