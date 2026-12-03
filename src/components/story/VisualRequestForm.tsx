@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { DateTimePicker } from "@/components/ui/date-time-picker"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { PersonSelect } from "@/components/people/PersonSelect"
 import { apiPath } from "@/lib/api-path"
 import { useUnsavedChangesWarning } from "@/lib/hooks/useUnsavedChangesWarning"
 import { VISUAL_LINKS_MAX, parseVisualLinks, visualLinks } from "@/lib/visual-requests"
@@ -32,6 +33,9 @@ export interface EditableRequestFields {
   /** Prefilled through visualLinks(): `links`, or the legacy `dataUrl` on an older request. */
   links: string[]
   dataUrl: string | null
+  editorId: string | null
+  /** Shown in the picker when the editor isn't in its list (e.g. since deactivated). */
+  editor?: { name: string } | null
 }
 
 /** One row of the Links field; `key` keeps React rows stable as rows are removed. */
@@ -51,6 +55,8 @@ interface VisualRequestFormProps {
   budgetLine?: string
   /** Prefills the deadline: the story's online pub date (newsroom-time-as-UTC ISO), when it has one. */
   defaultDeadline?: string | null
+  /** Prefills the Editor picker: the story's EDITOR assignment (defaultRequestEditorId). Ignored when `editing`. */
+  defaultEditorId?: string | null
   /** Edit an existing request instead of filing one: PATCHes /api/visuals/[id] with every field. */
   editing?: { id: string; initial: EditableRequestFields }
   /** Called after a successful save, with the request the server returned. */
@@ -87,7 +93,14 @@ function OptionalDateTime({ value, onChange }: { value: string | null; onChange:
  * request page: prefilled, PATCHed, and no linked Person needed (the server's
  * "update" rule decides who may edit).
  */
-export function VisualRequestForm({ storyId, defaultDeadline, editing, onSubmitted, onCancel }: VisualRequestFormProps) {
+export function VisualRequestForm({
+  storyId,
+  defaultDeadline,
+  defaultEditorId,
+  editing,
+  onSubmitted,
+  onCancel,
+}: VisualRequestFormProps) {
   const { data: session, status: sessionStatus } = useSession()
   const unlinked = !editing && sessionStatus === "authenticated" && !session?.user?.personId
   const initial = editing?.initial
@@ -100,6 +113,8 @@ export function VisualRequestForm({ storyId, defaultDeadline, editing, onSubmitt
   const [location, setLocation] = useState(initial?.location ?? "")
   const [deadline, setDeadline] = useState<string | null>(initial ? initial.deadline : (defaultDeadline ?? null))
   const [notes, setNotes] = useState(initial?.notes ?? "")
+  // Editing: the saved editor. New on a story: its EDITOR assignment. Standalone: blank.
+  const [editorId, setEditorId] = useState<string | null>(initial ? initial.editorId : (defaultEditorId ?? null))
   // Always at least one row, so the field never vanishes.
   const [linkRows, setLinkRows] = useState<LinkRow[]>(() => {
     const start = initial ? visualLinks(initial) : []
@@ -136,7 +151,8 @@ export function VisualRequestForm({ storyId, defaultDeadline, editing, onSubmitt
   const dirty =
     [description, location, notes, ...linkRows.map((r) => r.value)].some((v) => v.trim() !== "") ||
     eventDateTime !== null ||
-    deadline !== null
+    deadline !== null ||
+    editorId !== null
   useUnsavedChangesWarning(standalone && dirty && !saved, "Leave this page? Your visual request hasn't been filed yet.")
 
   async function handleSubmit() {
@@ -156,6 +172,7 @@ export function VisualRequestForm({ storyId, defaultDeadline, editing, onSubmitt
           deadline,
           notes: notes.trim() || null,
           links: links.value,
+          editorId,
         }
         res = await fetch(apiPath(`/api/visuals/${editing.id}`), {
           method: "PATCH",
@@ -169,6 +186,7 @@ export function VisualRequestForm({ storyId, defaultDeadline, editing, onSubmitt
         if (deadline) body.deadline = deadline
         if (notes.trim()) body.notes = notes.trim()
         if (links.value.length > 0) body.links = links.value
+        if (editorId) body.editorId = editorId
         res = await fetch(apiPath(standalone ? "/api/visuals" : `/api/stories/${storyId}/visuals`), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -278,6 +296,18 @@ export function VisualRequestForm({ storyId, defaultDeadline, editing, onSubmitt
         <div className="space-y-1.5">
           <Label>Needed by</Label>
           <OptionalDateTime value={deadline} onChange={setDeadline} />
+        </div>
+        <div className="w-[200px] space-y-1.5">
+          <Label htmlFor="vr-editor">Editor (optional)</Label>
+          <PersonSelect
+            id="vr-editor"
+            className="h-8"
+            value={editorId}
+            onChange={setEditorId}
+            fallbackLabel={initial?.editor?.name ?? null}
+            placeholder="No editor"
+            noneLabel="No editor"
+          />
         </div>
       </div>
 

@@ -44,6 +44,8 @@ export interface VisualRequestEmailInput {
   dataUrl?: string | null
   story: { id: string; slug: string; budgetLine: string } | null
   requestedBy: { name: string } | null
+  /** The request's editor, shown as a row when set. */
+  editor?: { name: string } | null
 }
 
 function typeLabel(type: string): string {
@@ -170,7 +172,9 @@ export function visualRequestEmail(v: VisualRequestEmailInput): EmailContent {
   const requestLink = `${APP_URL}/requests/${v.id}`
   const storyLink = story ? `${APP_URL}/stories/${story.id}` : null
 
-  const rows = requestDetailRows(v, { alwaysPriority: false })
+  const rows = [...requestDetailRows(v, { alwaysPriority: false }), row("Editor", v.editor?.name)].filter(
+    (r): r is Row => r !== null
+  )
 
   const text =
     `${lead}\n\n` +
@@ -296,20 +300,42 @@ export function storyDeletedEmail(group: StoryDeletedGroup, deletedBy: string): 
 /** The outcomes the requester hears about (slice 3, decision 2). Assignment and progress send nothing. */
 export const REQUESTER_NOTICE_STATUSES: readonly string[] = ["DECLINED", "DELIVERED"]
 
-/**
- * Who to tell that a request was declined or delivered: the requester, through
- * the usual notifiableEmail() rule (active staff with an email), unless they
- * made the change themselves. `actorPersonId` is the session's personId (null
- * for an unlinked account, which never matches).
- */
-export function requesterNoticeRecipient(
-  visual: { requestedById: string | null; requestedBy: NotifiablePerson | null },
-  actorPersonId: string | null,
-): string | null {
-  if (!visual.requestedById || !visual.requestedBy) return null
-  if (actorPersonId !== null && visual.requestedById === actorPersonId) return null
-  return notifiableEmail(visual.requestedBy)
+/** A person as the recipient rules see them: their Person id plus the notifiableEmail() fields. */
+export interface NoticePerson extends NotifiablePerson {
+  id: string
 }
+
+/** Who hears that a request was declined or delivered; null means that email isn't sent. */
+export interface OutcomeNoticeRecipients {
+  requester: string | null
+  /** The request's editor (Ryan, Dec 2), with the requester's rules. */
+  editor: string | null
+}
+
+/** Lower-cased, for comparing addresses. */
+const emailKey = (email: string) => email.trim().toLowerCase()
+
+/**
+ * Who to tell that a request was declined or delivered: the requester and the
+ * editor, each through notifiableEmail() (active staff with an email), unless
+ * they made the change themselves. An editor who is also the requester, or
+ * shares their address, gets the requester's email only. `actorPersonId` is
+ * the session's personId (null for an unlinked account, which never matches).
+ */
+export function outcomeNoticeRecipients(
+  v: { requestedBy: NoticePerson | null; editor: NoticePerson | null },
+  actorPersonId: string | null,
+): OutcomeNoticeRecipients {
+  const isActor = (p: { id: string }) => actorPersonId !== null && p.id === actorPersonId
+  const requester = v.requestedBy && !isActor(v.requestedBy) ? notifiableEmail(v.requestedBy) : null
+  let editor =
+    v.editor && !isActor(v.editor) && v.editor.id !== v.requestedBy?.id ? notifiableEmail(v.editor) : null
+  if (editor && requester && emailKey(editor) === emailKey(requester)) editor = null
+  return { requester, editor }
+}
+
+/** Who a requester-side email is written to: the requester ("your request") or the editor. */
+export type RequesterSideAudience = "requester" | "editor"
 
 /** What the requester's decline/delivery email needs. */
 export interface RequesterNoticeInput {
@@ -326,15 +352,22 @@ export interface RequesterNoticeInput {
   person: { name: string } | null
   /** Who made the change, for "declined by". */
   actorName: string
+  /** Named in the editor's email, which isn't about their own request. */
+  requestedBy?: { name: string } | null
 }
 
 /**
  * The requester's email when their request is declined (with the reason) or
- * delivered. Same shape as the desk email: subject names the story slug, or
- * the description for a standalone request; links to the request page and, for
- * a story request, the story. Returns null for any other status.
+ * delivered, or the editor's copy (`audience: "editor"`), worded as a request
+ * they're the editor on and naming who filed it. Same shape as the desk email:
+ * subject names the story slug, or the description for a standalone request;
+ * links to the request page and, for a story request, the story. Returns null
+ * for any other status.
  */
-export function requesterNoticeEmail(v: RequesterNoticeInput): EmailContent | null {
+export function requesterNoticeEmail(
+  v: RequesterNoticeInput,
+  audience: RequesterSideAudience = "requester",
+): EmailContent | null {
   if (!REQUESTER_NOTICE_STATUSES.includes(v.status)) return null
   const label = typeLabel(v.type)
   const noun = label.toLowerCase()
@@ -344,17 +377,20 @@ export function requesterNoticeEmail(v: RequesterNoticeInput): EmailContent | nu
     ? `Visuals Request delivered (${label}): ${name}`
     : `Visuals Request declined (${label}): ${name}`
 
+  const editor = audience === "editor"
+  const yourRequest = editor ? `A ${noun} request you're the editor on` : `Your ${noun} request`
   const lead = delivered
     ? v.person
-      ? `Your ${noun} request was delivered by ${v.person.name}.`
-      : `Your ${noun} request was marked delivered.`
-    : `Your ${noun} request was declined by ${v.actorName}.`
+      ? `${yourRequest} was delivered by ${v.person.name}.`
+      : `${yourRequest} was marked delivered.`
+    : `${yourRequest} was declined by ${v.actorName}.`
 
   const requestLink = `${APP_URL}/requests/${v.id}`
   const storyLink = v.story ? `${APP_URL}/stories/${v.story.id}` : null
 
   const rows: Row[] = [
-    row("You asked for", v.description),
+    row(editor ? "What's needed" : "You asked for", v.description),
+    editor ? row("Requested by", v.requestedBy?.name) : null,
     linksRow(v),
     delivered ? null : row("Reason", v.declineReason),
   ].filter((r): r is Row => r !== null)
@@ -391,51 +427,82 @@ export function requesterNoticeEmail(v: RequesterNoticeInput): EmailContent | nu
 // emails the new assignee, the requester and, on a reassign, the previous
 // assignee. Nothing on start or release. Calendar invites stay in slice 4.
 
-/** A person as the assignment rule sees them: their Person id plus the notifiableEmail() fields. */
-export interface AssignNoticePerson extends NotifiablePerson {
-  id: string
-}
+/** A person as the assignment rule sees them. Same as NoticePerson; the old name is kept for callers. */
+export type AssignNoticePerson = NoticePerson
 
-/** Who gets which assignment email; null means that email isn't sent. */
+/** Who gets which assignment email; null (or empty) means that email isn't sent. */
 export interface AssignNoticeRecipients {
   /** "assigned to you": the new assignee, unless they assigned themselves (a claim). */
   assignee: string | null
   /** "assigned": the requester, unless they made the change, are the new assignee, or are the previous one. */
   requester: string | null
+  /** "assigned", editor's copy: the requester's rules, and skipped when they're also the requester. */
+  editor: string | null
   /** "reassigned": the previous assignee on a reassign, unless they made the change. */
   previousAssignee: string | null
+  /** "assigned", the Notify on assignment list: one email to whoever is left on it. */
+  desk: string[]
+}
+
+/** The Notify on assignment list, and every address of the person who made the change. */
+export interface AssignDeskInput {
+  /** assignmentListRecipients() of the routing rows. */
+  list: readonly string[]
+  /** The actor's Person email and login email: any address that belongs to them. */
+  actorEmails: readonly (string | null | undefined)[]
 }
 
 /**
  * Who to email when a request gets a new assignee (REQUESTED → ASSIGNED, a
- * claim, or a reassign). Every recipient goes through notifiableEmail(), and
+ * claim, or a reassign). Every person goes through notifiableEmail(), and
  * nobody is emailed about a change they made: `actorPersonId` is the session's
  * personId (null for an unlinked account, which never matches).
  *
  * The requester is also skipped when they're the previous assignee: their
  * "reassigned" email already says who has it now, so one email covers both.
+ * The editor (Ryan, Dec 2) follows the requester's rules and is skipped when
+ * they're the requester. Then, so no one gets two emails about one change,
+ * each address is kept only the first time it appears, in this order:
+ * assignee, previous assignee, requester, editor, then the Notify on
+ * assignment list, which also drops every address of the actor.
  */
 export function assignNoticeRecipients(
   v: {
-    requestedBy: AssignNoticePerson | null
-    assignee: AssignNoticePerson
-    previousAssignee: AssignNoticePerson | null
+    requestedBy: NoticePerson | null
+    editor?: NoticePerson | null
+    assignee: NoticePerson
+    previousAssignee: NoticePerson | null
   },
   actorPersonId: string | null,
+  desk: AssignDeskInput = { list: [], actorEmails: [] },
 ): AssignNoticeRecipients {
   const isActor = (p: { id: string }) => actorPersonId !== null && p.id === actorPersonId
   const { requestedBy, assignee } = v
+  const editorPerson = v.editor ?? null
   // A "previous" assignee who is the new one isn't a reassign.
   const previous = v.previousAssignee && v.previousAssignee.id !== assignee.id ? v.previousAssignee : null
+  // The requester's rules, shared with the editor.
+  const requesterSide = (p: NoticePerson | null) =>
+    !p || isActor(p) || p.id === assignee.id || p.id === previous?.id ? null : notifiableEmail(p)
 
-  return {
-    assignee: isActor(assignee) ? null : notifiableEmail(assignee),
-    requester:
-      !requestedBy || isActor(requestedBy) || requestedBy.id === assignee.id || requestedBy.id === previous?.id
-        ? null
-        : notifiableEmail(requestedBy),
-    previousAssignee: !previous || isActor(previous) ? null : notifiableEmail(previous),
+  const used = new Set<string>()
+  const once = (email: string | null) => {
+    if (!email || used.has(emailKey(email))) return null
+    used.add(emailKey(email))
+    return email
   }
+
+  const out = {
+    assignee: once(isActor(assignee) ? null : notifiableEmail(assignee)),
+    previousAssignee: once(!previous || isActor(previous) ? null : notifiableEmail(previous)),
+    requester: once(requesterSide(requestedBy)),
+    editor: once(editorPerson && editorPerson.id !== requestedBy?.id ? requesterSide(editorPerson) : null),
+  }
+
+  const actorAddresses = new Set(desk.actorEmails.filter((e): e is string => !!e).map(emailKey))
+  const deskList = desk.list.filter((e) => !actorAddresses.has(emailKey(e))).map(once).filter((e): e is string => e !== null)
+
+  return { ...out, desk: deskList }
 }
 
 /** What the assignment emails need: the request, its story, the people's names and who made the change. */
@@ -443,9 +510,23 @@ export interface AssignNoticeInput extends RequestDetails {
   id: string
   story: { id: string; slug: string; budgetLine: string } | null
   requestedBy: { name: string } | null
+  /** Shown in the assignee's and the desk's email when the request has one. */
+  editor?: { name: string } | null
+  /**
+   * The desk's note for the photographer and reporter (Ryan, Dec 2), as saved
+   * with this assignment. A "Desk note" row in the assignee, requester, editor
+   * and Notify on assignment emails; left out when blank, and never in the
+   * previous assignee's.
+   */
+  deskNote?: string | null
   assignee: { id: string; name: string }
   /** Who made the change, and their Person id (null when unlinked): a claim is actor = assignee. */
   actor: { personId: string | null; name: string }
+}
+
+/** The "Desk note" row: escaped, newlines as <br> (row() does both); null when there's no note. */
+function deskNoteRow(v: { deskNote?: string | null }): Row | null {
+  return row("Desk note", v.deskNote?.trim() || null)
 }
 
 function isClaim(v: AssignNoticeInput): boolean {
@@ -466,21 +547,57 @@ export function assigneeNoticeEmail(v: AssignNoticeInput): EmailContent {
     `${v.actor.name} assigned you a ${noun} request in the News Budget.` +
     (v.story ? "" : " It isn't attached to a story yet.")
   const rows = [
+    deskNoteRow(v),
     ...requestDetailRows(v, { alwaysPriority: true }),
     row("Requested by", v.requestedBy?.name),
+    row("Editor", v.editor?.name),
   ].filter((r): r is Row => r !== null)
   return { subject, ...noticeBody(lead, v.story, rows, null, v.id) }
 }
 
-/** The requester's email: who has their request now, and who assigned it unless it was claimed. */
-export function requesterAssignedEmail(v: AssignNoticeInput): EmailContent {
+/**
+ * The requester's email: who has their request now, and who assigned it unless
+ * it was claimed. The editor's copy (`audience: "editor"`) says it's a request
+ * they're the editor on and names who filed it. Same subject either way.
+ */
+export function requesterAssignedEmail(v: AssignNoticeInput, audience: RequesterSideAudience = "requester"): EmailContent {
   const label = typeLabel(v.type)
   const noun = label.toLowerCase()
   const subject = `Visuals Request assigned (${label}): ${requestName(v)}`
+  const editor = audience === "editor"
+  const theRequest = editor ? `a ${noun} request you're the editor on` : `your ${noun} request`
   const lead = isClaim(v)
-    ? `${v.assignee.name} picked up your ${noun} request.`
-    : `${v.actor.name} assigned your ${noun} request to ${v.assignee.name}.`
-  const rows = [row("You asked for", v.description), linksRow(v)].filter((r): r is Row => r !== null)
+    ? `${v.assignee.name} picked up ${theRequest}.`
+    : `${v.actor.name} assigned ${theRequest} to ${v.assignee.name}.`
+  const rows = [
+    deskNoteRow(v),
+    row(editor ? "What's needed" : "You asked for", v.description),
+    editor ? row("Requested by", v.requestedBy?.name) : null,
+    linksRow(v),
+  ].filter((r): r is Row => r !== null)
+  return { subject, ...noticeBody(lead, v.story, rows, null, v.id) }
+}
+
+/**
+ * The Notify on assignment list's email (Ryan, Dec 2): who has the request and
+ * who assigned or claimed it, with what's needed and who's on it. Same subject
+ * as the requester's, so the desk's inbox rules file both.
+ */
+export function deskAssignedEmail(v: AssignNoticeInput): EmailContent {
+  const label = typeLabel(v.type)
+  const noun = label.toLowerCase()
+  const subject = `Visuals Request assigned (${label}): ${requestName(v)}`
+  const lead =
+    (isClaim(v)
+      ? `${v.assignee.name} claimed a ${noun} request.`
+      : `${v.actor.name} assigned a ${noun} request to ${v.assignee.name}.`) +
+    (v.story ? "" : " It isn't attached to a story yet.")
+  const rows = [
+    deskNoteRow(v),
+    row("What's needed", v.description),
+    row("Requested by", v.requestedBy?.name),
+    row("Editor", v.editor?.name),
+  ].filter((r): r is Row => r !== null)
   return { subject, ...noticeBody(lead, v.story, rows, null, v.id) }
 }
 

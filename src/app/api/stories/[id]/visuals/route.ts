@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { createVisualSchema, requestVisualSchema } from "@/lib/validations";
 import { canCreateContent } from "@/lib/utils";
-import { CREATABLE_STATUSES, visualRequestCreateData } from "@/lib/visual-requests";
+import { CREATABLE_STATUSES, canBeRequestEditor, visualRequestCreateData } from "@/lib/visual-requests";
 import { checkWriteLimit, requireJSON } from "@/lib/api-helpers";
 import { notifyVisualDesk } from "@/lib/visual-desk-routing-server";
 
@@ -90,6 +90,11 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
 
     let visual;
     if (result.data && "status" in result.data) {
+      if (result.data.editorId) {
+        const editor = await prisma.person.findUnique({ where: { id: result.data.editorId }, select: { isActive: true } });
+        const ok = canBeRequestEditor(editor);
+        if (!ok.ok) return NextResponse.json({ error: ok.error }, { status: 400 });
+      }
       // REQUESTED: no assignee yet; requestedById comes from the session, never the body.
       // Shared with POST /api/visuals (standalone) so the two can't drift.
       // personId was checked non-null above.
@@ -99,6 +104,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
           person: true,
           // For the desk email only; the 201 body carrying them is harmless.
           requestedBy: { select: { name: true } },
+          editor: { select: { name: true } },
           story: { select: { id: true, slug: true, budgetLine: true } },
         },
       });

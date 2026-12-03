@@ -3,7 +3,7 @@ import { isBeforeScheduleStart, SCHEDULE_START_LABEL } from "@/lib/schedule";
 import { TAG_COLOR_KEYS, TAG_ICON_KEYS, TAG_KEY_PATTERN, RESERVED_TAG_KEYS, labelToTagKey } from "@/lib/tags";
 import { normalizeHandle, normalizePhone, SOCIAL_PLATFORM_LABELS, type SocialPlatform } from "@/lib/roster";
 import { ROSTER_LANGUAGE_CODES } from "@/lib/languages";
-import { VISUAL_STATUSES, parseDataUrl, parseVisualLinks } from "@/lib/visual-requests";
+import { DESK_NOTE_MAX, VISUAL_STATUSES, parseDataUrl, parseVisualLinks } from "@/lib/visual-requests";
 
 // ─── Shared length limits ──────────────────────────────────────────────────────
 // Story/video notes double as a pitch's "Source material & contact" field, where
@@ -638,6 +638,8 @@ const visualRequestDetails = {
   notes: z.string().max(2000).nullable().optional(),
   links: linksField,
   dataUrl: dataUrlField,
+  // The request's editor (optional); null clears it on a PATCH.
+  editorId: z.string().cuid().nullable().optional(),
 };
 
 /**
@@ -669,6 +671,9 @@ export const updateVisualSchema = z
     // Attach a request to a story, or move it to another. No null: detaching
     // back to "no story" isn't supported (slice 3, decision 4).
     storyId: z.string().cuid().optional(),
+    // The desk's note for the photographer and reporter (Ryan, Dec 2), separate
+    // from the requester's notes. Trimmed; the route stores blank as null.
+    deskNote: z.string().trim().max(DESK_NOTE_MAX, `The desk note must be ${DESK_NOTE_MAX.toLocaleString("en-US")} characters or fewer`).nullable().optional(),
     ...visualRequestDetails,
   })
   .refine((v) => v.status !== "DECLINED" || (v.declineReason ?? "").trim() !== "", {

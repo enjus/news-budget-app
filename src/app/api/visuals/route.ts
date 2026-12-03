@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { requestVisualSchema } from "@/lib/validations";
 import { canCreateContent } from "@/lib/utils";
 import { checkReadLimit, checkWriteLimit, requireJSON } from "@/lib/api-helpers";
-import { visualRequestCreateData } from "@/lib/visual-requests";
+import { canBeRequestEditor, visualRequestCreateData } from "@/lib/visual-requests";
 import { REQUEST_LIST_CAP, compareRequests, parseRequestListQuery } from "@/lib/visual-request-list";
 import { notifyVisualDesk } from "@/lib/visual-desk-routing-server";
 
@@ -28,6 +28,7 @@ const listSelect = {
   updatedAt: true,
   person: { select: { id: true, name: true } },
   requestedBy: { select: { id: true, name: true } },
+  editor: { select: { id: true, name: true } },
   story: { select: { id: true, slug: true, budgetLine: true } },
 } as const;
 
@@ -114,11 +115,18 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (result.data.editorId) {
+      const editor = await prisma.person.findUnique({ where: { id: result.data.editorId }, select: { isActive: true } });
+      const ok = canBeRequestEditor(editor);
+      if (!ok.ok) return NextResponse.json({ error: ok.error }, { status: 400 });
+    }
+
     const visual = await prisma.visual.create({
       data: visualRequestCreateData(result.data, requesterId, null),
       include: {
         person: true,
         requestedBy: { select: { name: true } },
+        editor: { select: { name: true } },
         story: { select: { id: true, slug: true, budgetLine: true } },
       },
     });

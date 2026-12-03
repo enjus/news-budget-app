@@ -19,6 +19,10 @@ import {
   availableVisualActions,
   visualPatchGuard,
   canBeAssigned,
+  canBeRequestEditor,
+  defaultRequestEditorId,
+  normalizeDeskNote,
+  DESK_NOTE_MAX,
   visualRequestCreateData,
   partitionVisualsForStoryDelete,
   parseDataUrl,
@@ -323,6 +327,71 @@ describe("canActOnVisual", () => {
   })
 })
 
+describe("desk note permissions (Ryan, Dec 2)", () => {
+  const DESK = "person-desk"
+  const SHOOTER = "person-shooter"
+  const REPORTER = "person-reporter"
+  const req = (status: string, personId: string | null = SHOOTER): VisualPermissionTarget => ({
+    status,
+    personId,
+    requestedById: REPORTER,
+  })
+  const can = (actor: VisualActor, target: VisualPermissionTarget) => canActOnVisual(actor, target, "deskNote")
+
+  it("lets elevated roles edit it on any open request, assigned or not", () => {
+    for (const role of ["ADMIN", "LEADERSHIP", "MANAGING_PRODUCER", "SUPERVISOR"]) {
+      const desk = { role, personId: DESK }
+      expect(can(desk, req("REQUESTED", null)), role).toBe(true)
+      expect(can(desk, req("ASSIGNED")), role).toBe(true)
+      expect(can(desk, req("IN_PROGRESS")), role).toBe(true)
+    }
+  })
+
+  it("lets the current assignee edit it while assigned or in progress", () => {
+    const shooter = { role: "PRODUCER", personId: SHOOTER }
+    expect(can(shooter, req("ASSIGNED"))).toBe(true)
+    expect(can(shooter, req("IN_PROGRESS"))).toBe(true)
+  })
+
+  it("doesn't let the requester, a former assignee or an uninvolved producer edit it", () => {
+    expect(can({ role: "PRODUCER", personId: REPORTER }, req("ASSIGNED"))).toBe(false)
+    // Reassigned away from SHOOTER: they're no longer the assignee.
+    expect(can({ role: "PRODUCER", personId: SHOOTER }, req("ASSIGNED", "person-new"))).toBe(false)
+    expect(can({ role: "PRODUCER", personId: "person-stranger" }, req("REQUESTED", null))).toBe(false)
+    expect(can({ role: "PRODUCER", personId: null }, req("ASSIGNED"))).toBe(false)
+    expect(can({ role: "VIEWER", personId: SHOOTER }, req("ASSIGNED"))).toBe(false)
+  })
+
+  it("is locked for everyone once the request is finished", () => {
+    for (const status of ["DELIVERED", "DECLINED", "CANCELED"]) {
+      expect(can({ role: "ADMIN", personId: DESK }, req(status)), `admin ${status}`).toBe(false)
+      expect(can({ role: "PRODUCER", personId: SHOOTER }, req(status)), `assignee ${status}`).toBe(false)
+    }
+  })
+
+  it("doesn't apply to a PLANNED credit", () => {
+    expect(can({ role: "ADMIN", personId: DESK }, req("PLANNED"))).toBe(false)
+  })
+})
+
+describe("normalizeDeskNote", () => {
+  it("trims, and stores blank as no note", () => {
+    expect(normalizeDeskNote("  Call Vickie first.\n")).toBe("Call Vickie first.")
+    expect(normalizeDeskNote("   ")).toBeNull()
+    expect(normalizeDeskNote("")).toBeNull()
+    expect(normalizeDeskNote(null)).toBeNull()
+    expect(normalizeDeskNote(undefined)).toBeNull()
+  })
+
+  it("keeps inner newlines", () => {
+    expect(normalizeDeskNote("Line one\nLine two")).toBe("Line one\nLine two")
+  })
+
+  it("caps at 1,000 characters", () => {
+    expect(DESK_NOTE_MAX).toBe(1000)
+  })
+})
+
 describe("availableVisualActions", () => {
   const DESK = "person-desk"
   const SHOOTER = "person-shooter"
@@ -342,25 +411,25 @@ describe("availableVisualActions", () => {
   const show = (actor: VisualActor, status: string): VisualButton[] => availableVisualActions(actor, v(status))
 
   it("gives the desk (elevated, not admin) the whole workflow but not cancel or delete", () => {
-    expect(show(desk, "REQUESTED")).toEqual(["assign", "claim", "decline", "edit", "attach"])
-    expect(show(desk, "ASSIGNED")).toEqual(["assign", "start", "decline", "edit", "attach"])
-    expect(show(desk, "IN_PROGRESS")).toEqual(["deliver", "edit", "attach"])
+    expect(show(desk, "REQUESTED")).toEqual(["assign", "claim", "decline", "edit", "deskNote", "attach"])
+    expect(show(desk, "ASSIGNED")).toEqual(["assign", "start", "decline", "edit", "deskNote", "attach"])
+    expect(show(desk, "IN_PROGRESS")).toEqual(["deliver", "edit", "deskNote", "attach"])
     expect(show(desk, "DELIVERED")).toEqual(["attach"])
     expect(show(desk, "DECLINED")).toEqual([])
     expect(show(desk, "CANCELED")).toEqual([])
   })
 
   it("gives an admin cancel and delete on top", () => {
-    expect(show(admin, "REQUESTED")).toEqual(["assign", "claim", "decline", "cancel", "edit", "attach"])
-    expect(show(admin, "IN_PROGRESS")).toEqual(["deliver", "cancel", "edit", "attach"])
+    expect(show(admin, "REQUESTED")).toEqual(["assign", "claim", "decline", "cancel", "edit", "deskNote", "attach"])
+    expect(show(admin, "IN_PROGRESS")).toEqual(["deliver", "cancel", "edit", "deskNote", "attach"])
     expect(show(admin, "DELIVERED")).toEqual(["attach", "delete"])
     expect(show(admin, "DECLINED")).toEqual(["delete"])
     expect(show(admin, "CANCELED")).toEqual(["delete"])
   })
 
-  it("lets the assignee start, release and attach, but not reassign, decline, cancel or edit", () => {
-    expect(show(shooter, "ASSIGNED")).toEqual(["start", "release", "attach"])
-    expect(show(shooter, "IN_PROGRESS")).toEqual(["deliver", "attach"])
+  it("lets the assignee start, release, edit the desk note and attach, but not reassign, decline, cancel or edit", () => {
+    expect(show(shooter, "ASSIGNED")).toEqual(["start", "release", "deskNote", "attach"])
+    expect(show(shooter, "IN_PROGRESS")).toEqual(["deliver", "deskNote", "attach"])
     expect(show(shooter, "DELIVERED")).toEqual(["attach"])
   })
 
@@ -384,7 +453,7 @@ describe("availableVisualActions", () => {
 
   it("offers Claim to nobody without a linked Person", () => {
     expect(availableVisualActions({ role: "PRODUCER", personId: null }, v("REQUESTED"))).toEqual([])
-    expect(availableVisualActions({ role: "SUPERVISOR", personId: null }, v("REQUESTED"))).toEqual(["assign", "decline", "edit", "attach"])
+    expect(availableVisualActions({ role: "SUPERVISOR", personId: null }, v("REQUESTED"))).toEqual(["assign", "decline", "edit", "deskNote", "attach"])
   })
 
   it("shows nothing on a PLANNED credit, which has no request page", () => {
@@ -394,7 +463,7 @@ describe("availableVisualActions", () => {
   it("only offers buttons the permission and transition rules both allow", () => {
     const actions: Record<VisualButton, VisualAction> = {
       assign: "assign", claim: "assign", start: "advance", deliver: "advance", release: "release",
-      decline: "decline", cancel: "cancel", edit: "update", attach: "attach", delete: "delete",
+      decline: "decline", cancel: "cancel", edit: "update", deskNote: "deskNote", attach: "attach", delete: "delete",
     }
     for (const actor of [desk, admin, shooter, reporter, stranger]) {
       for (const status of REQUEST_STATUSES) {
@@ -449,7 +518,13 @@ describe("visualRequestCreateData", () => {
       deadline: null,
       notes: null,
       links: ["https://example.com/sheet", "https://example.com/folder"],
+      editorId: null,
     })
+  })
+
+  it("sets the editor when one is given (the route checks canBeRequestEditor first)", () => {
+    expect(visualRequestCreateData({ ...input, editorId: "ed-1" }, "p", "story-1").editorId).toBe("ed-1")
+    expect(visualRequestCreateData({ ...input, editorId: null }, "p", null).editorId).toBeNull()
   })
 
   it("writes links only, mapping a legacy dataUrl from an older client into them", () => {
@@ -492,6 +567,45 @@ describe("canBeAssigned", () => {
     const r = canBeAssigned({ isActive: false })
     expect(r.ok).toBe(false)
     if (!r.ok) expect(r.error).toMatch(/inactive/)
+  })
+})
+
+describe("canBeRequestEditor", () => {
+  it("allows an active person", () => {
+    expect(canBeRequestEditor({ isActive: true })).toEqual({ ok: true })
+  })
+
+  it("rejects a missing or inactive person, worded for the editor", () => {
+    for (const missing of [null, undefined]) {
+      const r = canBeRequestEditor(missing)
+      expect(r).toEqual({ ok: false, error: "That editor doesn't exist" })
+    }
+    const r = canBeRequestEditor({ isActive: false })
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.error).toMatch(/inactive.*editor/)
+  })
+})
+
+describe("defaultRequestEditorId", () => {
+  const a = (role: string, personId: string, isActive = true) => ({ role, personId, person: { isActive } })
+
+  it("takes the story's EDITOR assignment", () => {
+    expect(defaultRequestEditorId([a("REPORTER", "rep"), a("EDITOR", "ed")])).toBe("ed")
+  })
+
+  it("takes the first EDITOR when there are several", () => {
+    expect(defaultRequestEditorId([a("EDITOR", "ed1"), a("REPORTER", "rep"), a("EDITOR", "ed2")])).toBe("ed1")
+  })
+
+  it("skips an inactive editor, who couldn't be saved", () => {
+    expect(defaultRequestEditorId([a("EDITOR", "gone", false), a("EDITOR", "ed2")])).toBe("ed2")
+    expect(defaultRequestEditorId([a("EDITOR", "gone", false)])).toBeNull()
+  })
+
+  it("is null with no EDITOR assignment, or none at all (standalone starts blank)", () => {
+    expect(defaultRequestEditorId([a("REPORTER", "rep"), a("VIDEOGRAPHER", "v")])).toBeNull()
+    expect(defaultRequestEditorId([])).toBeNull()
+    expect(defaultRequestEditorId(undefined)).toBeNull()
   })
 })
 

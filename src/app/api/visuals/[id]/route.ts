@@ -10,11 +10,13 @@ import { checkReadLimit, checkWriteLimit, requireJSON, prismaErrorCode } from "@
 import {
   canActOnVisual,
   canBeAssigned,
+  canBeRequestEditor,
   canTransition,
   isAttachableStatus,
   visualPatchGuard,
   isTerminalStatus,
   linksFromInput,
+  normalizeDeskNote,
   VISUAL_STATUS_LABELS,
   type VisualAction,
   type VisualStatus,
@@ -25,7 +27,9 @@ export const dynamic = 'force-dynamic'
 type RouteContext = { params: Promise<{ id: string }> };
 
 // Fields that only mean something on a request, not on a PLANNED credit.
-const REQUEST_ONLY_FIELDS = ["priority", "eventDateTime", "location", "deadline", "notes", "links", "dataUrl"] as const;
+// editorId is one of them, so it shares the "update" permission and the
+// finished-request lock with the other details.
+const REQUEST_ONLY_FIELDS = ["priority", "eventDateTime", "location", "deadline", "notes", "links", "dataUrl", "editorId"] as const;
 
 // The lifecycle action a status change needs (ASSIGNED is covered by "assign";
 // REQUESTED can only be reached from ASSIGNED, which is a release).
@@ -43,6 +47,7 @@ const ACTION_FOR_STATUS: Partial<Record<string, VisualAction>> = {
 const patchInclude = {
   person: true,
   requestedBy: { select: { id: true, name: true } },
+  editor: { select: { id: true, name: true, isActive: true } },
   story: { select: { id: true, slug: true, budgetLine: true } },
 } as const;
 
@@ -78,12 +83,15 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
         links: true,
         dataUrl: true,
         declineReason: true,
+        deskNote: true,
         personId: true,
         requestedById: true,
+        editorId: true,
         createdAt: true,
         updatedAt: true,
         person: { select: { id: true, name: true, isActive: true } },
         requestedBy: { select: { id: true, name: true } },
+        editor: { select: { id: true, name: true, isActive: true } },
         story: {
           select: { id: true, slug: true, budgetLine: true, onlinePubDate: true, onlinePubDateTBD: true, status: true },
         },
@@ -116,7 +124,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
 
     const existing = await prisma.visual.findUnique({
       where: { id },
-      select: { id: true, status: true, personId: true, requestedById: true, storyId: true },
+      select: { id: true, status: true, personId: true, requestedById: true, storyId: true, editorId: true },
     });
     if (!existing) {
       return NextResponse.json({ error: "Visual not found" }, { status: 404 });
@@ -136,7 +144,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
 
     if (isPlanned) {
       // A PLANNED credit has no lifecycle and none of the request fields.
-      const requestOnly = [...REQUEST_ONLY_FIELDS, "status", "declineReason", "storyId"].filter(
+      const requestOnly = [...REQUEST_ONLY_FIELDS, "status", "declineReason", "storyId", "deskNote"].filter(
         (f) => (input as Record<string, unknown>)[f] !== undefined
       );
       if (requestOnly.length > 0) {
@@ -203,6 +211,17 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       );
     }
 
+    // The desk note has its own permission (the desk or the assignee, not the
+    // requester) but the same finished-request lock as the details.
+    const settingDeskNote = input.deskNote !== undefined;
+    if (!isPlanned && settingDeskNote && isTerminalStatus(existing.status)) {
+      const label = VISUAL_STATUS_LABELS[existing.status as VisualStatus].toLowerCase();
+      return NextResponse.json(
+        { error: `A ${label} request's desk note can't be changed` },
+        { status: 409 }
+      );
+    }
+
     // Attach to a story, or move to another one. No detaching: the schema
     // rejects null. Sending the story it's already on is a no-op.
     const attaching = input.storyId !== undefined && input.storyId !== existing.storyId;
@@ -222,6 +241,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     if (editsDetails) actions.add("update");
     if (assigning) actions.add("assign");
     if (attaching) actions.add("attach");
+    if (settingDeskNote) actions.add("deskNote");
     if (transitioning) {
       const action = ACTION_FOR_STATUS[nextStatus!];
       if (action) actions.add(action);
@@ -243,6 +263,19 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       const assignable = canBeAssigned(person);
       if (!assignable.ok) {
         return NextResponse.json({ error: assignable.error }, { status: 400 });
+      }
+    }
+
+    // Same rule for a new editor: an editor already on the row who has since
+    // been deactivated stays put when other details are saved.
+    if (input.editorId && input.editorId !== existing.editorId) {
+      const editor = await prisma.person.findUnique({
+        where: { id: input.editorId },
+        select: { isActive: true },
+      });
+      const ok = canBeRequestEditor(editor);
+      if (!ok.ok) {
+        return NextResponse.json({ error: ok.error }, { status: 400 });
       }
     }
 
@@ -268,6 +301,8 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     if (input.priority !== undefined) data.priority = input.priority;
     if (input.location !== undefined) data.location = input.location;
     if (input.notes !== undefined) data.notes = input.notes;
+    if (input.editorId !== undefined) data.editorId = input.editorId;
+    if (settingDeskNote) data.deskNote = normalizeDeskNote(input.deskNote);
     // `links` replaces the whole list. A legacy `dataUrl` is mapped into it. The
     // old column is nulled whenever links are written: otherwise clearing links
     // to [] would let visualLinks() fall back to it and the link would reappear.
@@ -304,12 +339,16 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     }
 
     // A new assignee on a request (assign, claim or reassign) tells the assignee,
-    // the requester and any previous assignee, minus whoever made the change.
-    // Same fire-and-forget rule. Release clears the assignee, so it never lands here.
+    // the requester, the editor, any previous assignee and the Notify on
+    // assignment list, minus whoever made the change. The sender re-reads the
+    // row, so a desk note saved in this same PATCH is in those emails; editing
+    // the note on its own sends nothing. Same fire-and-forget rule. Release
+    // clears the assignee, so it never lands here.
     if (!isPlanned && assigning && input.personId) {
       notifyVisualAssignment(id, input.personId, existing.personId, {
         personId: actor.personId,
         name: session.user.name ?? session.user.email ?? "a newsroom user",
+        email: session.user.email ?? null,
       }).catch((error) => console.error("Visual request assignment email failed:", error));
     }
 

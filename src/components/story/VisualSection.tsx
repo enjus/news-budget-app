@@ -133,6 +133,8 @@ interface VisualSectionProps {
   budgetLine?: string
   onlinePubDate?: string | Date | null
   onlinePubDateTBD?: boolean
+  /** The Request form's default editor: the story's EDITOR assignment (defaultRequestEditorId). */
+  defaultEditorId?: string | null
 }
 
 export function VisualSection({
@@ -143,6 +145,7 @@ export function VisualSection({
   budgetLine,
   onlinePubDate,
   onlinePubDateTBD,
+  defaultEditorId,
 }: VisualSectionProps) {
   const { data: session } = useSession()
   const [isRequesting, setIsRequesting] = useState(false)
@@ -289,6 +292,7 @@ export function VisualSection({
           <VisualRequestForm
             storyId={storyId}
             budgetLine={budgetLine}
+            defaultEditorId={defaultEditorId}
             defaultDeadline={onlinePubDateTBD || !onlinePubDate ? null : typeof onlinePubDate === "string" ? onlinePubDate : onlinePubDate.toISOString()}
             onSubmitted={() => {
               setIsRequesting(false)
