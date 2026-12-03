@@ -54,6 +54,7 @@ export function RequestRow({ request: r }: { request: VisualRequestListItem }) {
 
       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
         <span>From {r.requestedBy?.name ?? "a deleted person"}</span>
+        {r.editor && <span>Editor {r.editor.name}</span>}
         <span>{r.person ? `Assigned to ${r.person.name}` : <em>Unassigned</em>}</span>
         {when && <span>{when}</span>}
         {r.location && <span className="max-w-[16rem] truncate">{r.location}</span>}

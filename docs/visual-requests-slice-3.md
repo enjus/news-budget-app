@@ -53,6 +53,7 @@ The slice 1 table stands (`canActOnVisual`, `canTransition`). Two additions, bot
 | Decline | `decline` allowed and → DECLINED legal |
 | Cancel request | `cancel` allowed and → CANCELED legal |
 | Edit details | `update` allowed and status not terminal |
+| Add / Edit desk note | `deskNote` allowed: elevated role or the current assignee, status not terminal (added Dec 2; see §5) |
 | Attach / Move to story | `attach` allowed (rules above) |
 | Delete | `delete` allowed (admin, terminal only) |
 
@@ -126,7 +127,7 @@ Attaching sends no email.
 - "Assigned to me", "Filed by me", "Unassigned".
 - "Unplaced only": requests with no story, the home for standalone requests and for visuals left behind by a story delete.
 
-**Rows**, densest first, one line each on desktop and stacked on mobile: type badge, status badge, Urgent badge, description, story chip (slug, links to the story) or a muted "No story" chip, requester, assignee or "Unassigned", and "Needed by" or event time (`formatPubDate`, newsroom time encoded as UTC). The whole row links to `/requests/[id]`. Status badge variants are lifted out of `VisualSection` into a shared component so both places match.
+**Rows**, densest first, one line each on desktop and stacked on mobile: type badge, status badge, Urgent badge, description, story chip (slug, links to the story) or a muted "No story" chip, requester, editor (when set, added Dec 2), assignee or "Unassigned", and "Needed by" or event time (`formatPubDate`, newsroom time encoded as UTC). The whole row links to `/requests/[id]`. Status badge variants are lifted out of `VisualSection` into a shared component so both places match.
 
 **Actions are not on the rows.** Every action lives on the detail page. That keeps one place where the decline dialog, the person picker and attach live, and keeps rows scannable. If the desk later wants one-click Assign from the list, it's an addition, not a redesign.
 
@@ -141,7 +142,7 @@ Empty states: "No open requests." / "No requests match these filters."
 `page.tsx` → `RequestDetailWrapper` (loading and not-found) → `RequestDetail`. Shows:
 
 - Title line: type, status badge, Urgent badge.
-- Description, then the details as label/value rows: requested by, filed (date), assignee, event, location, needed by, data link (rendered only after `parseDataUrl` passes again), notes, decline reason.
+- Description, then the details as label/value rows: requested by, editor, filed (date), assignee, desk note, event, location, needed by, data link (rendered only after `parseDataUrl` passes again), notes, decline reason.
 - Story: the story chip with its budget line, or "Not attached to a story".
 - Actions bar from `availableVisualActions`: Assign uses `PersonSelect` (active people only, as today); Decline opens a dialog requiring a reason; Cancel and Delete confirm first; Edit details reuses `VisualRequestForm` in an edit mode (initial values, PATCH).
 
@@ -180,6 +181,19 @@ The story route's call drops its `if (visual.story)` guard; both POST routes cal
 **Requester emails** (decision 2, built in stage 8): on DECLINED, `Visuals Request declined (Photo): SLUG` with who declined it and the reason; on DELIVERED, `Visuals Request delivered (Photo): SLUG` with who delivered it, plus a nudge to attach a standalone one. The description stands in for a standalone request's slug. Requester only, through `notifiableEmail()`, skipped when they made the change; fire-and-forget after the PATCH commits. Nothing on assign, claim, release, start or cancel.
 
 **Assignment emails** (added Dec 1, after slice 3, at the desk's request): assign, claim and reassign now email the new assignee (unless they claimed it), the requester (unless they made the change or are the new or previous assignee) and, on a reassign, the previous assignee (unless they made the change). Still nothing on release, start or cancel. Subjects, wording and code: `docs/email-notifications-setup.md`, "Assignment emails".
+
+**Editor and Notify on assignment** (added Dec 2, Ryan):
+
+- A request has an optional **editor** (`Visual.editorId` → Person, `SetNull`, relation `visualsEdited`; additive `db push`). The request form's "Editor" picker prefills with the story's first active EDITOR assignment (`defaultRequestEditorId()`) and starts blank for a standalone request. It's edited under "Edit details", with the same "update" permission and finished-request lock as the other details. Both POST routes and the PATCH accept `editorId`, and a new editor must pass `canBeRequestEditor()` (exists, active). The request page and the dashboard row's second line show the editor, and the desk and assignee emails gain an Editor row.
+- The editor gets the requester-side emails with the requester's rules: "assigned", "declined" and "delivered", worded "a photo request you're the editor on". They're never emailed about a change they made, and get one email when they're also the requester, the new assignee or the previous assignee.
+- A fifth routing row, key `ASSIGNED` in `VisualDeskRouting` (no schema change), is the **Notify on assignment** list. On every assign, claim and reassign it gets one `Visuals Request assigned (Photo): SLUG` email saying who has it and who assigned or claimed it. The list leaves out any address of the actor (their Person email or login email) and anyone already getting an assignment email for this change. It has no env fallback: blank means nobody. See §14.
+
+**Desk note** (added Dec 2, Ryan):
+
+- `Visual.deskNote` (nullable String, additive `db push`): the desk's note for the photographer and reporter, e.g. "Vickie will contact this person and set something up for next week." Separate from the requester's `notes`, which it never touches. Trimmed; blank is stored as null; at most `DESK_NOTE_MAX` (1,000) characters, enforced by `updateVisualSchema`. Filing a request can't set it.
+- On the request page, the Assign/Reassign block has an optional "Note for the photog and reporter" box under the person picker, prefilled with the current note. Picking a person no longer saves on its own: the **Assign** / **Reassign** button saves the person and the note (if it was touched) in one PATCH. The note shows as a "Desk note" row right after "Assigned to".
+- Later edits: an "Add desk note" / "Edit desk note" button (`deskNote` action in `canActOnVisual`) for elevated roles and the current assignee, never the requester as such, and not once the request is DELIVERED, DECLINED or CANCELED (409 from the PATCH, like the details lock). A PLANNED credit can't have one (400). Editing it on its own sends no email.
+- Emails: `notifyVisualAssignment()` re-reads the row after the PATCH, so a note saved with the assignment goes in that assignment's assignee, requester, editor and Notify on assignment emails, as the first row, "Desk note: …" (HTML-escaped, newlines as `<br>`), and is left out when empty. The previous assignee's "reassigned" email doesn't include it.
 
 ## 6. New Story form hint
 
@@ -326,6 +340,10 @@ A companion pure `deskRecipientSource(type, env, rows)` returns which step answe
 
 `notifyVisualDesk()` reads the rows (`prisma.visualDeskRouting.findMany()`, four rows at most) before resolving. As built: the pure routing and validation functions live in `src/lib/visual-desk-routing.ts`, with no mail or database import, so the admin page can run `validateEmailList` in the browser. They're re-exported from `visual-notifications.ts`. The desk sender and the table read moved to `src/lib/visual-desk-routing-server.ts`. If that read fails, it logs and resolves from `env` alone, so a database hiccup can't stop the desk email.
 
+### Notify on assignment (added Dec 2, Ryan)
+
+A fifth row, `type = "ASSIGNED"` (`ASSIGNMENT_ROUTING_KEY`), holds the list emailed whenever a request gets a new assignee. It's a string key in the same table, so there's no schema change. `assignmentListRecipients(rows)` reads it, and **there is no env fallback**: no row or an empty one means nobody, and clearing it turns the email off. `deskRecipients()` never reads it, since `ASSIGNED` isn't a visual type. The admin route's PUT accepts any of `ROUTING_KEYS` (the four types plus `ASSIGNED`), and GET returns `{ entries, assignment }`. The page shows it as a fifth card, "Notify on assignment", using the same validation and save flow. Recipient rules are in §5 and `docs/email-notifications-setup.md`.
+
 ### Validation
 
 New pure `validateEmailList(raw)`: runs `parseEmailList` (trim, drop blanks, dedupe case-insensitively), then checks each address with Zod's email check. Result: `{ ok: true, emails }` or `{ ok: false, errors: [{ address, message }] }`, one error per bad address, so the page can say "`dave@oregonian` isn't a valid email address" rather than failing the whole field. At most 20 addresses and 2,000 characters per list. Saved in normalized form (`a@x.com, b@x.com`).
@@ -364,4 +382,6 @@ One card per type (Photo, Graphic, Map, Video), each with:
 
 - **PR 3a:** no schema change. `git pull`, build, `chown`, restart, as usual.
 - **PR 3b:** one additive table. On or-newsutil2: `pg_dump` backup first, then the deploy script, `bash ~/deploy-news-budget.sh`, which runs **`npx prisma db push`**. The push creates `VisualDeskRouting` and touches no existing data. Vercel preview deploys apply it automatically through `vercel-build`; production does not.
+- **Editor and Notify on assignment (Dec 2):** one additive nullable column, `Visual.editorId`, with its foreign key. The deploy script's `npx prisma db push` adds it with no backfill. After the deploy, an admin puts Ryan's address in the "Notify on assignment" card at `/admin/visual-requests`; until then that list emails nobody.
+- **Desk note (Dec 2):** one more additive nullable column, `Visual.deskNote`, in the same push. No backfill.
 - The flag is turned on only after PR 3b is deployed and the checklist in section 13 is done.

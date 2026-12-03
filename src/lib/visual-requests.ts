@@ -17,6 +17,7 @@ export type VisualAction =
   | "delete"
   | "attach"   // set or change storyId (attach a request to a story, or move it)
   | "release"  // ASSIGNED → REQUESTED: the assignee hands it back to the queue
+  | "deskNote" // set or edit the desk note (Ryan, Dec 2): the desk or the assignee, until finished
 
 export interface VisualActor {
   role: string
@@ -87,6 +88,12 @@ export function canActOnVisual(
     case "attach":
       // The assignee is included: the photographer often knows where the work ended up.
       return isAttachableStatus(visual.status) && (isRequester || isAssignee || hasElevatedAccess(actor.role))
+    case "deskNote":
+      // The desk's note for the photographer and reporter. Elevated roles (who
+      // assign) and the current assignee may edit it; the requester may not,
+      // since it's the desk's word, not theirs. Locked once the request is
+      // finished, like the other details.
+      return !isTerminalStatus(visual.status) && (isAssignee || hasElevatedAccess(actor.role))
   }
 }
 
@@ -121,6 +128,7 @@ export type VisualButton =
   | "decline"
   | "cancel"
   | "edit"
+  | "deskNote" // Add / Edit desk note
   | "attach"   // Attach to story, or Move to another story when it has one
   | "delete"
 
@@ -143,6 +151,7 @@ export function availableVisualActions(actor: VisualActor, visual: VisualPermiss
   if (can("decline") && canTransition(visual.status, "DECLINED")) buttons.push("decline")
   if (can("cancel") && canTransition(visual.status, "CANCELED")) buttons.push("cancel")
   if (can("update")) buttons.push("edit")
+  if (can("deskNote")) buttons.push("deskNote")
   if (can("attach")) buttons.push("attach")
   if (can("delete")) buttons.push("delete")
   return buttons
@@ -162,6 +171,46 @@ export function canBeAssigned(person: { isActive: boolean } | null | undefined):
   if (!person) return { ok: false, error: "That person doesn't exist, so they can't be assigned" }
   if (!person.isActive) return { ok: false, error: "That person is inactive, so they can't be assigned new work" }
   return { ok: true }
+}
+
+/**
+ * Whether a person can be set as a request's editor (Ryan, Dec 2): the same
+ * checks as canBeAssigned (exists, active), worded for the editor. Only a
+ * *new* editor is checked, so an editor who has since been deactivated stays on
+ * the request when other details are edited.
+ */
+export function canBeRequestEditor(person: { isActive: boolean } | null | undefined): Assignable {
+  if (!person) return { ok: false, error: "That editor doesn't exist" }
+  if (!person.isActive) return { ok: false, error: "That person is inactive, so they can't be the editor on a request" }
+  return { ok: true }
+}
+
+/** A story assignment, as far as picking a request's default editor cares. */
+export interface EditorCandidate {
+  role: string
+  personId: string
+  person?: { isActive: boolean } | null
+}
+
+/**
+ * The editor a new request on a story starts with: the person on the story's
+ * first EDITOR assignment (in the order given), skipping anyone inactive, who
+ * couldn't be saved as editor. Null when there's none; the picker starts blank.
+ */
+export function defaultRequestEditorId(assignments: readonly EditorCandidate[] | null | undefined): string | null {
+  const editor = (assignments ?? []).find((a) => a.role === "EDITOR" && a.person?.isActive !== false)
+  return editor?.personId ?? null
+}
+
+// ─── Desk note ────────────────────────────────────────────────────────────────
+
+/** Longest desk note, in characters after trimming. */
+export const DESK_NOTE_MAX = 1000
+
+/** What to store for a desk note from a parsed body: trimmed, and blank becomes null (no note). */
+export function normalizeDeskNote(input: string | null | undefined): string | null {
+  const trimmed = (input ?? "").trim()
+  return trimmed === "" ? null : trimmed
 }
 
 // ─── Data link ────────────────────────────────────────────────────────────────
@@ -274,6 +323,8 @@ export interface VisualRequestInput {
   links?: string[]
   /** Legacy single link from an older client; mapped into `links`. */
   dataUrl?: string | null
+  /** The request's editor; the route checks canBeRequestEditor() first. */
+  editorId?: string | null
 }
 
 /**
@@ -297,5 +348,6 @@ export function visualRequestCreateData(input: VisualRequestInput, requestedById
     notes: input.notes ?? null,
     // Writes go to `links` only; dataUrl is left at its default (null).
     links: linksFromInput(input) ?? [],
+    editorId: input.editorId ?? null,
   }
 }

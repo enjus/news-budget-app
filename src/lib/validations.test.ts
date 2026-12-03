@@ -127,6 +127,31 @@ describe("requestVisualSchema", () => {
     expect(requestVisualSchema.safeParse({ ...base, description: "x".repeat(501) }).success).toBe(false)
   })
 
+  it("takes an optional editorId: a cuid, null, or absent; PATCH can clear it with null", () => {
+    const cuid = "ckxyzabc0000qwertyuiop123"
+    expect(requestVisualSchema.parse({ ...base, editorId: cuid }).editorId).toBe(cuid)
+    expect(requestVisualSchema.parse(base).editorId).toBeUndefined()
+    expect(requestVisualSchema.safeParse({ ...base, editorId: "not a cuid" }).success).toBe(false)
+    expect(updateVisualSchema.parse({ editorId: null }).editorId).toBeNull()
+    expect(updateVisualSchema.parse({}).editorId).toBeUndefined()
+  })
+
+  it("takes a desk note on PATCH only, trimmed, up to 1,000 characters", () => {
+    expect(updateVisualSchema.parse({ deskNote: "  Vickie will call.  " }).deskNote).toBe("Vickie will call.")
+    expect(updateVisualSchema.parse({ deskNote: null }).deskNote).toBeNull()
+    expect(updateVisualSchema.parse({}).deskNote).toBeUndefined()
+    expect(updateVisualSchema.safeParse({ deskNote: "x".repeat(1000) }).success).toBe(true)
+    const tooLong = updateVisualSchema.safeParse({ deskNote: "x".repeat(1001) })
+    expect(tooLong.success).toBe(false)
+    if (!tooLong.success) {
+      expect(tooLong.error.flatten().fieldErrors.deskNote).toEqual(["The desk note must be 1,000 characters or fewer"])
+    }
+    // The limit counts what's kept, not surrounding whitespace.
+    expect(updateVisualSchema.safeParse({ deskNote: ` ${"x".repeat(1000)} ` }).success).toBe(true)
+    // Filing a request has no desk note: the desk adds it when assigning.
+    expect("deskNote" in requestVisualSchema.parse({ ...base, deskNote: "x" })).toBe(false)
+  })
+
   it("leaves plain Add visuals (createVisualSchema) with an optional description", () => {
     expect(createVisualSchema.safeParse({ type: "PHOTO" }).success).toBe(true)
     expect(createVisualSchema.safeParse({ type: "PHOTO", description: null }).success).toBe(true)

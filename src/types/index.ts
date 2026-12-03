@@ -199,13 +199,17 @@ export interface VisualRequestDetail {
   links: string[];
   dataUrl: string | null;
   declineReason: string | null;
+  /** The desk's note for the photographer and reporter; separate from the requester's `notes`. */
+  deskNote: string | null;
   personId: string | null;
   requestedById: string | null;
+  editorId: string | null;
   /** Genuine instants. */
   createdAt: string;
   updatedAt: string;
   person: { id: string; name: string; isActive: boolean } | null;
   requestedBy: { id: string; name: string } | null;
+  editor: { id: string; name: string; isActive: boolean } | null;
   story: {
     id: string;
     slug: string;
@@ -233,6 +237,7 @@ export interface VisualRequestListItem {
   updatedAt: string;
   person: { id: string; name: string } | null;
   requestedBy: { id: string; name: string } | null;
+  editor: { id: string; name: string } | null;
   story: { id: string; slug: string; budgetLine: string } | null;
 }
 

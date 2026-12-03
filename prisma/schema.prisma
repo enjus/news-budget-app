@@ -84,6 +84,7 @@ model Person {
   assignments      StoryAssignment[]
   visuals          Visual[]          @relation("visualAssigned")
   visualsRequested Visual[]          @relation("visualsRequested")
+  visualsEdited    Visual[]          @relation("visualsEdited")
   videoAssignments VideoAssignment[]
   teamMemberships  TeamMember[]
   commentMentions  CommentMention[]
@@ -346,6 +347,10 @@ model Visual {
   personId      String?
   requestedBy   Person?   @relation("visualsRequested", fields: [requestedById], references: [id], onDelete: SetNull)
   requestedById String?
+  // The editor on the request (optional; prefilled from the story's EDITOR
+  // assignment). Gets the requester-side emails: assigned, declined, delivered.
+  editor        Person?   @relation("visualsEdited", fields: [editorId], references: [id], onDelete: SetNull)
+  editorId      String?
   // VisualPriority: NORMAL | URGENT (cosmetic)
   priority      String    @default("NORMAL")
   eventDateTime DateTime?
@@ -362,6 +367,10 @@ model Visual {
   // parseDataUrl(); read through visualLinks(), which falls back to dataUrl.
   links         String[]  @default([])
   declineReason String?
+  // The desk's note for the photographer and reporter, set with an assignment
+  // or edited later by the desk or the assignee (Ryan, Dec 2). Separate from
+  // the requester's `notes`, which it never overwrites. Max 1,000 characters.
+  deskNote      String?
   // archive + icalSequence are unused until later slices; here so they need no second db push.
   archived      Boolean   @default(false)
   archivedAt    DateTime?
@@ -378,9 +387,10 @@ model Visual {
 // Where each visual type's desk email goes (issue #23, slice 3 §14), edited at
 // /admin/visual-requests. One row per type at most. A missing or empty row falls
 // back to the VISUAL_REQUEST_EMAILS_* env var; MAP with no row follows GRAPHIC.
-// Resolved by deskRecipients() in src/lib/visual-notifications.ts.
+// Resolved by deskRecipients() in src/lib/visual-desk-routing.ts. The ASSIGNED
+// row is the "Notify on assignment" list: no env fallback (assignmentListRecipients()).
 model VisualDeskRouting {
-  // VisualType: PHOTO | GRAPHIC | MAP | VIDEO
+  // PHOTO | GRAPHIC | MAP | VIDEO (desk lists), or ASSIGNED (notify on assignment)
   type        String   @id
   // Comma-separated, stored as normalized by parseEmailList().
   emails      String

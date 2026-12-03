@@ -30,6 +30,7 @@ import { differenceInDays } from "date-fns"
 import { STORY_STATUS_LABELS, formatPubDate } from "@/lib/utils"
 import type { StoryWithRelations } from "@/types/index"
 import { apiPath } from "@/lib/api-path"
+import { defaultRequestEditorId } from "@/lib/visual-requests"
 
 interface StoryDetailProps {
   story: StoryWithRelations
@@ -356,6 +357,7 @@ export function StoryDetail({ story, onUpdate, readOnly }: StoryDetailProps) {
         budgetLine={story.budgetLine}
         onlinePubDate={story.onlinePubDate}
         onlinePubDateTBD={story.onlinePubDateTBD}
+        defaultEditorId={defaultRequestEditorId(story.assignments)}
       />
 
       {VIDEOS_ENABLED && <Separator />}

@@ -98,6 +98,31 @@ export function deskRecipientSource(
   return resolveDeskRecipients(type, env, rows).source
 }
 
+// ─── Notify on assignment ─────────────────────────────────────────────────────
+
+/**
+ * The routing row key for the "Notify on assignment" list (Ryan, Dec 2): who
+ * hears whenever a request gets a new assignee. Stored in the same table as the
+ * desk lists, keyed by this string rather than a visual type.
+ */
+export const ASSIGNMENT_ROUTING_KEY = "ASSIGNED"
+
+/** Every key the admin page can save: the four desk types, then the assignment list. */
+export const ROUTING_KEYS = [...DESK_TYPES, ASSIGNMENT_ROUTING_KEY] as const
+export type RoutingKey = (typeof ROUTING_KEYS)[number]
+
+export function isRoutingKey(value: unknown): value is RoutingKey {
+  return typeof value === "string" && (ROUTING_KEYS as readonly string[]).includes(value)
+}
+
+/**
+ * The "Notify on assignment" addresses: the ASSIGNED row, parsed. Unlike the
+ * desk lists there is no env fallback, so no row or an empty one means nobody.
+ */
+export function assignmentListRecipients(rows: readonly DeskRoutingRow[] = []): string[] {
+  return parseEmailList(rows.find((r) => r.type === ASSIGNMENT_ROUTING_KEY)?.emails)
+}
+
 /** Limits on one type's list in /admin/visual-requests. */
 export const DESK_LIST_MAX_ADDRESSES = 20
 export const DESK_LIST_MAX_LENGTH = 2000

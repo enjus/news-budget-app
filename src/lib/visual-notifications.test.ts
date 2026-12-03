@@ -8,7 +8,12 @@ import {
   type AssignNoticePerson,
   PURGE_ACTOR,
   requesterNoticeEmail,
-  requesterNoticeRecipient,
+  outcomeNoticeRecipients,
+  deskAssignedEmail,
+  assignmentListRecipients,
+  ASSIGNMENT_ROUTING_KEY,
+  isRoutingKey,
+  type NoticePerson,
   type RequesterNoticeInput,
   deskRecipients,
   deskRecipientSource,
@@ -229,6 +234,11 @@ describe("visualRequestEmail", () => {
     expect(full.html).toContain("Ask for Maria<br>at the front desk")
   })
 
+  it("names the editor when the request has one", () => {
+    expect(visualRequestEmail({ ...base, editor: { name: "Ed Park" } }).text).toContain("Editor: Ed Park")
+    expect(visualRequestEmail(base).text).not.toContain("Editor:")
+  })
+
   it("shows no link row with no links", () => {
     const { text, html } = visualRequestEmail({ ...base, links: [] })
     expect(text).not.toMatch(/Links?:/)
@@ -438,33 +448,47 @@ describe("storyDeletedEmail", () => {
   })
 })
 
-describe("requesterNoticeRecipient", () => {
-  const staff = { email: "ann@x.com", isActive: true, isStaff: true }
+describe("outcomeNoticeRecipients (declined / delivered)", () => {
+  const person = (id: string, over: Partial<NoticePerson> = {}): NoticePerson => ({
+    id, email: `${id}@x.com`, isActive: true, isStaff: true, ...over,
+  })
+  const ann = person("ann") // requester
+  const ed = person("ed") // editor
 
-  it("emails an active staff requester", () => {
-    expect(requesterNoticeRecipient({ requestedById: "p-ann", requestedBy: staff }, "p-desk")).toBe("ann@x.com")
+  it("emails an active staff requester and editor", () => {
+    expect(outcomeNoticeRecipients({ requestedBy: ann, editor: ed }, "desk")).toEqual({ requester: "ann@x.com", editor: "ed@x.com" })
   })
 
   it("still emails when the actor's account isn't linked to a Person", () => {
-    expect(requesterNoticeRecipient({ requestedById: "p-ann", requestedBy: staff }, null)).toBe("ann@x.com")
+    expect(outcomeNoticeRecipients({ requestedBy: ann, editor: ed }, null)).toEqual({ requester: "ann@x.com", editor: "ed@x.com" })
   })
 
-  it("skips the requester when they made the change themselves", () => {
-    expect(requesterNoticeRecipient({ requestedById: "p-ann", requestedBy: staff }, "p-ann")).toBeNull()
+  it("never emails the person who made the change: requester or editor", () => {
+    expect(outcomeNoticeRecipients({ requestedBy: ann, editor: ed }, "ann")).toEqual({ requester: null, editor: "ed@x.com" })
+    expect(outcomeNoticeRecipients({ requestedBy: ann, editor: ed }, "ed")).toEqual({ requester: "ann@x.com", editor: null })
   })
 
-  it("follows notifiableEmail: no contributor, inactive staffer, or missing email", () => {
-    for (const person of [
-      { ...staff, isStaff: false },
-      { ...staff, isActive: false },
-      { ...staff, email: null },
-    ]) {
-      expect(requesterNoticeRecipient({ requestedById: "p-ann", requestedBy: person }, "p-desk")).toBeNull()
+  it("an editor who is also the requester gets one email, the requester's", () => {
+    expect(outcomeNoticeRecipients({ requestedBy: ann, editor: ann }, "desk")).toEqual({ requester: "ann@x.com", editor: null })
+    expect(outcomeNoticeRecipients({ requestedBy: ann, editor: ann }, "ann")).toEqual({ requester: null, editor: null })
+  })
+
+  it("an editor sharing the requester's address (different Person) isn't emailed twice", () => {
+    expect(outcomeNoticeRecipients({ requestedBy: ann, editor: person("ed", { email: "ANN@x.com" }) }, "desk")).toEqual({
+      requester: "ann@x.com", editor: null,
+    })
+  })
+
+  it("follows notifiableEmail for both: no contributor, inactive staffer, or missing email", () => {
+    for (const over of [{ isStaff: false }, { isActive: false }, { email: null }]) {
+      expect(outcomeNoticeRecipients({ requestedBy: person("ann", over), editor: person("ed", over) }, "desk"), JSON.stringify(over))
+        .toEqual({ requester: null, editor: null })
     }
   })
 
-  it("skips a request whose requester is gone", () => {
-    expect(requesterNoticeRecipient({ requestedById: null, requestedBy: null }, "p-desk")).toBeNull()
+  it("no requester (gone) or no editor: only the other one", () => {
+    expect(outcomeNoticeRecipients({ requestedBy: null, editor: ed }, "desk")).toEqual({ requester: null, editor: "ed@x.com" })
+    expect(outcomeNoticeRecipients({ requestedBy: ann, editor: null }, "desk")).toEqual({ requester: "ann@x.com", editor: null })
   })
 })
 
@@ -512,6 +536,31 @@ describe("requesterNoticeEmail", () => {
 
   it("delivered with no assignee on the row still reads sensibly", () => {
     expect(email({ person: null }).text).toContain("Your photo request was marked delivered.")
+  })
+
+  describe("editor's copy", () => {
+    const forEditor = (over: Partial<RequesterNoticeInput>) =>
+      requesterNoticeEmail({ ...base, requestedBy: { name: "Ann Smith" }, ...over }, "editor")!
+
+    it("delivered: same subject, worded for the editor, names the requester", () => {
+      const { subject, text } = forEditor({})
+      expect(subject).toBe("Visuals Request delivered (Photo): SUPERINTENDENT")
+      expect(text).toContain("A photo request you're the editor on was delivered by Beth Nakamura.")
+      expect(text).toContain("What's needed: Portrait of the new superintendent\nRequested by: Ann Smith")
+      expect(text).not.toContain("You asked for")
+      expect(text).not.toContain("Your photo request")
+    })
+
+    it("declined: who declined it and the reason", () => {
+      const { subject, text } = forEditor({ status: "DECLINED", declineReason: "No one free" })
+      expect(subject).toBe("Visuals Request declined (Photo): SUPERINTENDENT")
+      expect(text).toContain("A photo request you're the editor on was declined by Sam Okafor.")
+      expect(text).toContain("Reason: No one free")
+    })
+
+    it("only covers declined and delivered, like the requester's", () => {
+      expect(requesterNoticeEmail({ ...base, status: "ASSIGNED" }, "editor")).toBeNull()
+    })
   })
 
   it("declined: who declined it, the reason, what to do next", () => {
@@ -567,55 +616,55 @@ describe("assignNoticeRecipients", () => {
   const desk = "desk" // a desk editor's personId
 
   it("desk assigns a request: assignee and requester are emailed", () => {
-    expect(assignNoticeRecipients({ requestedBy: ann, assignee: beth, previousAssignee: null }, desk)).toEqual({
+    expect(assignNoticeRecipients({ requestedBy: ann, assignee: beth, previousAssignee: null }, desk)).toMatchObject({
       assignee: "beth@x.com", requester: "ann@x.com", previousAssignee: null,
     })
   })
 
   it("claim: the claimer gets nothing, the requester hears who has it", () => {
-    expect(assignNoticeRecipients({ requestedBy: ann, assignee: beth, previousAssignee: null }, "beth")).toEqual({
+    expect(assignNoticeRecipients({ requestedBy: ann, assignee: beth, previousAssignee: null }, "beth")).toMatchObject({
       assignee: null, requester: "ann@x.com", previousAssignee: null,
     })
   })
 
   it("the requester assigns someone: only the assignee is emailed", () => {
-    expect(assignNoticeRecipients({ requestedBy: ann, assignee: beth, previousAssignee: null }, "ann")).toEqual({
+    expect(assignNoticeRecipients({ requestedBy: ann, assignee: beth, previousAssignee: null }, "ann")).toMatchObject({
       assignee: "beth@x.com", requester: null, previousAssignee: null,
     })
   })
 
   it("the requester assigns (or claims) it for themselves: nobody is emailed", () => {
-    expect(assignNoticeRecipients({ requestedBy: ann, assignee: ann, previousAssignee: null }, "ann")).toEqual({
+    expect(assignNoticeRecipients({ requestedBy: ann, assignee: ann, previousAssignee: null }, "ann")).toMatchObject({
       assignee: null, requester: null, previousAssignee: null,
     })
   })
 
   it("someone else assigns the requester their own request: one 'assigned to you', no requester email", () => {
-    expect(assignNoticeRecipients({ requestedBy: ann, assignee: ann, previousAssignee: null }, desk)).toEqual({
+    expect(assignNoticeRecipients({ requestedBy: ann, assignee: ann, previousAssignee: null }, desk)).toMatchObject({
       assignee: "ann@x.com", requester: null, previousAssignee: null,
     })
   })
 
   it("reassign: new assignee, requester and previous assignee are all emailed", () => {
-    expect(assignNoticeRecipients({ requestedBy: ann, assignee: cal, previousAssignee: beth }, desk)).toEqual({
+    expect(assignNoticeRecipients({ requestedBy: ann, assignee: cal, previousAssignee: beth }, desk)).toMatchObject({
       assignee: "cal@x.com", requester: "ann@x.com", previousAssignee: "beth@x.com",
     })
   })
 
   it("reassign by the previous assignee: they get no 'reassigned' email", () => {
-    expect(assignNoticeRecipients({ requestedBy: ann, assignee: cal, previousAssignee: beth }, "beth")).toEqual({
+    expect(assignNoticeRecipients({ requestedBy: ann, assignee: cal, previousAssignee: beth }, "beth")).toMatchObject({
       assignee: "cal@x.com", requester: "ann@x.com", previousAssignee: null,
     })
   })
 
   it("reassign to oneself: the taker gets nothing, the previous assignee and requester do", () => {
-    expect(assignNoticeRecipients({ requestedBy: ann, assignee: cal, previousAssignee: beth }, "cal")).toEqual({
+    expect(assignNoticeRecipients({ requestedBy: ann, assignee: cal, previousAssignee: beth }, "cal")).toMatchObject({
       assignee: null, requester: "ann@x.com", previousAssignee: "beth@x.com",
     })
   })
 
   it("reassign away from the requester: their 'reassigned' email covers it, no second email", () => {
-    expect(assignNoticeRecipients({ requestedBy: ann, assignee: beth, previousAssignee: ann }, desk)).toEqual({
+    expect(assignNoticeRecipients({ requestedBy: ann, assignee: beth, previousAssignee: ann }, desk)).toMatchObject({
       assignee: "beth@x.com", requester: null, previousAssignee: "ann@x.com",
     })
   })
@@ -625,7 +674,7 @@ describe("assignNoticeRecipients", () => {
   })
 
   it("an unlinked actor never matches anyone", () => {
-    expect(assignNoticeRecipients({ requestedBy: ann, assignee: cal, previousAssignee: beth }, null)).toEqual({
+    expect(assignNoticeRecipients({ requestedBy: ann, assignee: cal, previousAssignee: beth }, null)).toMatchObject({
       assignee: "cal@x.com", requester: "ann@x.com", previousAssignee: "beth@x.com",
     })
   })
@@ -636,14 +685,153 @@ describe("assignNoticeRecipients", () => {
         { requestedBy: person("ann", over), assignee: person("cal", over), previousAssignee: person("beth", over) },
         desk,
       )
-      expect(result, JSON.stringify(over)).toEqual({ assignee: null, requester: null, previousAssignee: null })
+      expect(result, JSON.stringify(over)).toMatchObject({ assignee: null, requester: null, previousAssignee: null })
     }
   })
 
   it("a request whose requester is gone still emails the assignee", () => {
-    expect(assignNoticeRecipients({ requestedBy: null, assignee: beth, previousAssignee: null }, desk)).toEqual({
+    expect(assignNoticeRecipients({ requestedBy: null, assignee: beth, previousAssignee: null }, desk)).toMatchObject({
       assignee: "beth@x.com", requester: null, previousAssignee: null,
     })
+  })
+
+  it("no editor and no list: editor is null and the list is empty", () => {
+    expect(assignNoticeRecipients({ requestedBy: ann, assignee: beth, previousAssignee: null }, desk)).toEqual({
+      assignee: "beth@x.com", requester: "ann@x.com", editor: null, previousAssignee: null, desk: [],
+    })
+  })
+
+  describe("editor (Ryan, Dec 2)", () => {
+    const ed = person("ed")
+
+    it("desk assigns: the editor hears too", () => {
+      expect(assignNoticeRecipients({ requestedBy: ann, editor: ed, assignee: beth, previousAssignee: null }, desk)).toEqual({
+        assignee: "beth@x.com", requester: "ann@x.com", editor: "ed@x.com", previousAssignee: null, desk: [],
+      })
+    })
+
+    it("claim: the editor hears who picked it up", () => {
+      expect(assignNoticeRecipients({ requestedBy: ann, editor: ed, assignee: beth, previousAssignee: null }, "beth"))
+        .toMatchObject({ assignee: null, requester: "ann@x.com", editor: "ed@x.com" })
+    })
+
+    it("the editor made the change: no email to them", () => {
+      expect(assignNoticeRecipients({ requestedBy: ann, editor: ed, assignee: beth, previousAssignee: null }, "ed"))
+        .toMatchObject({ assignee: "beth@x.com", requester: "ann@x.com", editor: null })
+    })
+
+    it("the editor is the requester: one email, the requester's", () => {
+      expect(assignNoticeRecipients({ requestedBy: ann, editor: ann, assignee: beth, previousAssignee: null }, desk))
+        .toMatchObject({ requester: "ann@x.com", editor: null })
+    })
+
+    it("the editor is the new assignee: only 'assigned to you'", () => {
+      expect(assignNoticeRecipients({ requestedBy: ann, editor: beth, assignee: beth, previousAssignee: null }, desk))
+        .toMatchObject({ assignee: "beth@x.com", editor: null })
+    })
+
+    it("the editor is the previous assignee: only 'reassigned'", () => {
+      expect(assignNoticeRecipients({ requestedBy: ann, editor: beth, assignee: cal, previousAssignee: beth }, desk))
+        .toMatchObject({ assignee: "cal@x.com", previousAssignee: "beth@x.com", requester: "ann@x.com", editor: null })
+    })
+
+    it("follows notifiableEmail", () => {
+      for (const over of [{ isStaff: false }, { isActive: false }, { email: null }]) {
+        expect(
+          assignNoticeRecipients({ requestedBy: ann, editor: person("ed", over), assignee: beth, previousAssignee: null }, desk).editor,
+          JSON.stringify(over),
+        ).toBeNull()
+      }
+    })
+  })
+
+  describe("Notify on assignment list (Ryan, Dec 2)", () => {
+    const ed = person("ed")
+    const list = (emails: string[], actorEmails: (string | null)[] = []) => ({ list: emails, actorEmails })
+
+    it("emails the list on an assign", () => {
+      expect(
+        assignNoticeRecipients({ requestedBy: ann, assignee: beth, previousAssignee: null }, desk, list(["ryan@x.com", "photo@x.com"])).desk,
+      ).toEqual(["ryan@x.com", "photo@x.com"])
+    })
+
+    it("and on a claim and a reassign", () => {
+      expect(assignNoticeRecipients({ requestedBy: ann, assignee: beth, previousAssignee: null }, "beth", list(["ryan@x.com"])).desk)
+        .toEqual(["ryan@x.com"])
+      expect(assignNoticeRecipients({ requestedBy: ann, assignee: cal, previousAssignee: beth }, desk, list(["ryan@x.com"])).desk)
+        .toEqual(["ryan@x.com"])
+    })
+
+    it("skips any address of the person who made the change, Person email or login, any case", () => {
+      expect(
+        assignNoticeRecipients(
+          { requestedBy: ann, assignee: beth, previousAssignee: null },
+          desk,
+          list(["Ryan@X.com", "sam.login@x.com", "photo@x.com"], ["ryan@x.com", "Sam.Login@x.com"]),
+        ).desk,
+      ).toEqual(["photo@x.com"])
+    })
+
+    it("a claim by someone on the list: they're left off it", () => {
+      expect(
+        assignNoticeRecipients({ requestedBy: ann, assignee: beth, previousAssignee: null }, "beth", list(["beth@x.com", "ryan@x.com"], ["beth@x.com"])).desk,
+      ).toEqual(["ryan@x.com"])
+    })
+
+    it("dedupes across everyone: no one on the list who already gets an assignment email", () => {
+      const result = assignNoticeRecipients(
+        { requestedBy: ann, editor: ed, assignee: cal, previousAssignee: beth },
+        desk,
+        list(["CAL@x.com", "beth@x.com", "ann@x.com", "ed@x.com", "ryan@x.com"]),
+      )
+      expect(result).toEqual({
+        assignee: "cal@x.com",
+        previousAssignee: "beth@x.com",
+        requester: "ann@x.com",
+        editor: "ed@x.com",
+        desk: ["ryan@x.com"],
+      })
+    })
+
+    it("keeps a list address whose person is on the request but gets no email (e.g. a contributor requester)", () => {
+      const contributor = person("ann", { isStaff: false })
+      expect(
+        assignNoticeRecipients({ requestedBy: contributor, assignee: beth, previousAssignee: null }, desk, list(["ann@x.com"])),
+      ).toMatchObject({ requester: null, desk: ["ann@x.com"] })
+    })
+
+    it("two Person records sharing an address get one email, the earlier role's", () => {
+      const result = assignNoticeRecipients(
+        { requestedBy: person("ann2", { email: "beth@x.com" }), editor: person("ed2", { email: "BETH@x.com" }), assignee: beth, previousAssignee: null },
+        desk,
+      )
+      expect(result).toMatchObject({ assignee: "beth@x.com", requester: null, editor: null })
+    })
+
+    it("dedupes within the list itself and keeps its order", () => {
+      expect(
+        assignNoticeRecipients({ requestedBy: null, assignee: beth, previousAssignee: null }, desk, list(["b@x.com", "a@x.com", "B@x.com"])).desk,
+      ).toEqual(["b@x.com", "a@x.com"])
+    })
+  })
+})
+
+describe("assignmentListRecipients", () => {
+  it("reads the ASSIGNED row, parsed; no env fallback, so no row or an empty one is nobody", () => {
+    expect(ASSIGNMENT_ROUTING_KEY).toBe("ASSIGNED")
+    expect(assignmentListRecipients([{ type: "ASSIGNED", emails: " ryan@x.com, , Ryan@x.com, b@x.com" }])).toEqual(["ryan@x.com", "b@x.com"])
+    expect(assignmentListRecipients([])).toEqual([])
+    expect(assignmentListRecipients([{ type: "ASSIGNED", emails: " , " }])).toEqual([])
+    expect(assignmentListRecipients([{ type: "PHOTO", emails: "photo@x.com" }])).toEqual([])
+  })
+
+  it("never feeds the desk lists: ASSIGNED isn't a visual type", () => {
+    expect(deskRecipients("ASSIGNED", { VISUAL_REQUEST_EMAILS_PHOTO: "p@x.com" }, [{ type: "ASSIGNED", emails: "a@x.com" }])).toEqual([])
+  })
+
+  it("is one of the keys the admin page may save", () => {
+    for (const k of ["PHOTO", "GRAPHIC", "MAP", "VIDEO", "ASSIGNED"]) expect(isRoutingKey(k), k).toBe(true)
+    for (const k of ["assigned", "BOGUS", "", null]) expect(isRoutingKey(k), String(k)).toBe(false)
   })
 })
 
@@ -745,6 +933,47 @@ describe("assignment emails", () => {
       expect(subject).toBe("Visuals Request assigned (Photo): Kotek portraits")
       expect(html).not.toContain("/stories/")
     })
+
+    it("editor's copy: same subject, worded for the editor, names the requester", () => {
+      const { subject, text } = requesterAssignedEmail(base, "editor")
+      expect(subject).toBe("Visuals Request assigned (Photo): SUPERINTENDENT")
+      expect(text).toContain("Sam Okafor assigned a photo request you're the editor on to Beth Nakamura.")
+      expect(text).toContain("What's needed: Portrait of the new superintendent\nRequested by: Ann Smith")
+      expect(text).not.toContain("You asked for")
+      expect(requesterAssignedEmail({ ...base, actor: { personId: "beth", name: "Beth Nakamura" } }, "editor").text).toContain(
+        "Beth Nakamura picked up a photo request you're the editor on."
+      )
+    })
+  })
+
+  describe("deskAssignedEmail (Notify on assignment)", () => {
+    it("who has it and who assigned it, with what's needed, requester, editor and links", () => {
+      const { subject, text, html } = deskAssignedEmail({ ...base, editor: { name: "Ed Park" } })
+      expect(subject).toBe("Visuals Request assigned (Photo): SUPERINTENDENT")
+      expect(text).toContain("Sam Okafor assigned a photo request to Beth Nakamura.")
+      expect(text).toContain("What's needed: Portrait of the new superintendent\nRequested by: Ann Smith\nEditor: Ed Park")
+      expect(text).toMatch(/View the request: \S+\/requests\/v1\nView the story: \S+\/stories\/s1$/)
+      expect(html).toMatch(/<a href="[^"]+\/requests\/v1">View the request in the News Budget<\/a>/)
+    })
+
+    it("claimed: says who claimed it", () => {
+      expect(deskAssignedEmail({ ...base, actor: { personId: "beth", name: "Beth Nakamura" } }).text).toContain(
+        "Beth Nakamura claimed a photo request."
+      )
+    })
+
+    it("standalone: description subject, not on a story, request link only; no Editor row without one", () => {
+      const { subject, text, html } = deskAssignedEmail({ ...base, ...standalone, description: "Kotek portraits" })
+      expect(subject).toBe("Visuals Request assigned (Photo): Kotek portraits")
+      expect(text).toContain("It isn't attached to a story yet.")
+      expect(text).not.toContain("Editor:")
+      expect(html).not.toContain("/stories/")
+    })
+  })
+
+  it("the assignee's email names the editor when there is one", () => {
+    expect(assigneeNoticeEmail({ ...base, editor: { name: "Ed Park" } }).text).toContain("Requested by: Ann Smith\nEditor: Ed Park")
+    expect(assigneeNoticeEmail(base).text).not.toContain("Editor:")
   })
 
   describe("previousAssigneeEmail", () => {
@@ -771,6 +1000,55 @@ describe("assignment emails", () => {
       )
     })
   })
+
+  // Ryan, Dec 2: the note the desk saves with the assignment goes in every
+  // email for it, except the previous assignee's (it isn't theirs any more).
+  describe("desk note", () => {
+    const note = "Vickie will contact this person and set something up for next week."
+    const withNote = { ...base, deskNote: note }
+    const builders: Array<[string, (v: AssignNoticeInput) => { text: string; html: string }]> = [
+      ["assignee", assigneeNoticeEmail],
+      ["requester", (v) => requesterAssignedEmail(v)],
+      ["editor", (v) => requesterAssignedEmail(v, "editor")],
+      ["Notify on assignment list", deskAssignedEmail],
+    ]
+
+    it.each(builders)("is a Desk note line in the %s email", (_who, build) => {
+      const { text, html } = build(withNote)
+      expect(text).toContain(`Desk note: ${note}`)
+      expect(html).toContain(`<p><strong>Desk note:</strong> ${note}</p>`)
+    })
+
+    it.each(builders)("is left out of the %s email when empty, blank or absent", (_who, build) => {
+      for (const deskNote of [undefined, null, "", "   \n  "]) {
+        const { text, html } = build({ ...base, deskNote })
+        expect(text, JSON.stringify(deskNote)).not.toContain("Desk note")
+        expect(html, JSON.stringify(deskNote)).not.toContain("Desk note")
+      }
+    })
+
+    it.each(builders)("is HTML-escaped, with newlines as <br>, in the %s email", (_who, build) => {
+      const { text, html } = build({ ...base, deskNote: "<script>alert(1)</script> & \"Tom's\"\nCall first" })
+      expect(html).toContain(
+        "<p><strong>Desk note:</strong> &lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;Tom's&quot;<br>Call first</p>"
+      )
+      expect(html).not.toContain("<script>")
+      // Plain text keeps the note as typed.
+      expect(text).toContain("Desk note: <script>alert(1)</script> & \"Tom's\"\nCall first")
+    })
+
+    it("comes first in the rows, ahead of the request's own details and notes", () => {
+      const { text } = assigneeNoticeEmail({ ...withNote, notes: "Requester's notes" })
+      expect(text).toContain(`SUPERINTENDENT: New superintendent starts Monday\n\nDesk note: ${note}\nType: Photo`)
+      expect(text).toContain("Notes: Requester's notes")
+    })
+
+    it("isn't in the previous assignee's email", () => {
+      const { text, html } = previousAssigneeEmail({ ...withNote, assignee: { id: "cal", name: "Cal Reyes" } })
+      expect(text).not.toContain("Desk note")
+      expect(html).not.toContain("Desk note")
+    })
+  })
 })
 
 // The visuals desk files these with inbox rules that match the start of the
@@ -795,6 +1073,8 @@ describe("visual-request subject prefix", () => {
       requesterNoticeEmail(notice)!.subject,
       requesterNoticeEmail({ ...notice, status: "DECLINED" })!.subject,
       requesterNoticeEmail({ ...notice, story: null })!.subject,
+      requesterNoticeEmail(notice, "editor")!.subject,
+      requesterNoticeEmail({ ...notice, status: "DECLINED", story: null }, "editor")!.subject,
       storyDeletedEmail({ email: "a@x.com", name: "A", story, lines: [{ text: "x" }] }, "Sam").subject,
     ]
     const assign: AssignNoticeInput = {
@@ -802,7 +1082,13 @@ describe("visual-request subject prefix", () => {
       assignee: { id: "beth", name: "Beth" }, actor: { personId: "desk", name: "Sam" },
     }
     for (const a of [assign, { ...assign, story: null }, { ...assign, priority: "URGENT" }, { ...assign, priority: "URGENT", story: null }]) {
-      subjects.push(assigneeNoticeEmail(a).subject, requesterAssignedEmail(a).subject, previousAssigneeEmail(a).subject)
+      subjects.push(
+        assigneeNoticeEmail(a).subject,
+        requesterAssignedEmail(a).subject,
+        requesterAssignedEmail(a, "editor").subject,
+        previousAssigneeEmail(a).subject,
+        deskAssignedEmail(a).subject,
+      )
     }
     for (const subject of subjects) expect(subject, subject).toMatch(/^Visuals Request\b/)
   })
