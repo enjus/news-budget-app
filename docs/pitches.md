@@ -24,5 +24,6 @@ A paste into **Pitch** longer than `PITCH_TEXT_MAX` by itself is redirected (sho
 | `POST /api/stories/[id]/claim`, `/unclaim` | Claim / drop a claim (unclaim: self, or anyone with elevated access removing someone else's) |
 | `POST /api/stories/[id]/send-to-budget` | Promote a pitch onto the real budget |
 | `/budget/pitches` | Pool page (the Pitches top-nav entry) |
-| `usePitches()` | SWR hook for the pool |
-| `PitchRow.tsx`, `PitchExpiryBadge.tsx`, `PitchDetail.tsx` | UI components |
+| `usePitches()` | SWR hook for the pool (30s refresh; callers can pass a slower `refreshInterval`) |
+| `PitchRow.tsx`, `PitchExpiryBadge.tsx`, `PitchDetail.tsx`, `FilePitchDialog.tsx` | UI components (`FilePitchDialog` is shared by the pool page and the homepage rail, each showing it only for `canCreateContent`) |
+| `src/app/homepage/HomepageRail.tsx` | Homepage rail: the three newest unclaimed pitches (issue #92), polled every 3 minutes |
