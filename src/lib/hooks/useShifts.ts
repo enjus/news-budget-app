@@ -44,6 +44,8 @@ export function useShifts(start: string, end: string) {
     end: data?.end ?? end,
     roster: data?.roster ?? [],
     days: data?.days ?? [],
+    /** false until the first response arrives — `days` is [] while loading too. */
+    hasData: data !== undefined,
     isLoading,
     error,
     mutate,

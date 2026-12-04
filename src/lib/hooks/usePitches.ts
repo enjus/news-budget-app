@@ -10,6 +10,8 @@ export function usePitches() {
 
   return {
     pitches: data ?? [],
+    /** false until the first response arrives — `pitches` is [] while loading too. */
+    hasData: data !== undefined,
     isLoading,
     error,
     mutate,

@@ -313,7 +313,8 @@ export function LinksView({
     .filter(({ shown }) => editMode || !q || shown.length > 0)
 
   return (
-    <div className="mx-auto max-w-7xl space-y-5 px-4 py-8">
+    // The main column beside HomepageRail; LinksWrapper owns the row and page padding.
+    <div className="min-w-0 space-y-5 [flex:999_1_560px]">
       {/* No visible heading — the masthead says where you are; this one is for screen readers. */}
       <h1 className="sr-only">Newsroom</h1>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -365,7 +366,7 @@ export function LinksView({
       )}
 
       {isLoading ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-4">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] gap-4">
           {Array.from({ length: 6 }).map((_, i) => (
             <Skeleton key={i} className="h-56 w-full rounded-lg" />
           ))}
@@ -379,7 +380,7 @@ export function LinksView({
             <p className="text-sm text-muted-foreground">No links match &ldquo;{q}&rdquo;.</p>
           )}
 
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] items-start gap-4">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] items-start gap-4">
             {visible.map(({ category, shown }) => {
               const ci = categories.indexOf(category)
               return (
