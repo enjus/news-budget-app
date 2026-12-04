@@ -1,5 +1,6 @@
 "use client"
 
+import { useEffect, useState } from "react"
 import Link from "next/link"
 import { useSession } from "next-auth/react"
 import { ArrowRight } from "lucide-react"
@@ -8,8 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { FilePitchDialog } from "@/components/budget/FilePitchDialog"
 import { usePitches } from "@/lib/hooks/usePitches"
 import { useShifts, type ShiftDay } from "@/lib/hooks/useShifts"
-import { scheduleToday } from "@/lib/schedule"
-import { canCreateContent, displayName } from "@/lib/utils"
+import { canCreateContent, displayName, pacificDateString } from "@/lib/utils"
 import {
   RAIL_LIMIT,
   SHIFT_RAIL_ROLES,
@@ -27,12 +27,35 @@ import {
  *  on its own, independently of the links. Sits after the links in the DOM, so
  *  it wraps below them on narrow screens with tab order intact. */
 export function HomepageRail() {
+  const now = useNow()
   return (
     <aside aria-label="Pitches and shifts" className="min-w-0 space-y-4 [flex:1_1_280px]">
-      <UnclaimedPitchesModule />
-      <UpcomingShiftsModule />
+      <UnclaimedPitchesModule now={now} />
+      <UpcomingShiftsModule now={now} />
     </aside>
   )
+}
+
+/** The rail's clock. The homepage is often left open for days, and SWR skips a
+ *  re-render when a refresh returns the same data, so without this the "Filed
+ *  …" ages and expiry warnings would freeze and the shift window would never
+ *  move past the day the tab was opened. Ticks each minute, and at once when
+ *  the tab comes back into view. */
+function useNow(): Date {
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const tick = () => setNow(new Date())
+    const id = setInterval(tick, 60_000)
+    const onVisible = () => {
+      if (document.visibilityState === "visible") tick()
+    }
+    document.addEventListener("visibilitychange", onVisible)
+    return () => {
+      clearInterval(id)
+      document.removeEventListener("visibilitychange", onVisible)
+    }
+  }, [])
+  return now
 }
 
 function RailCard({ title, children }: { title: string; children: React.ReactNode }) {
@@ -63,19 +86,24 @@ function RailLink({ href, children }: { href: string; children: React.ReactNode 
   )
 }
 
-function UnclaimedPitchesModule() {
+// Slower than the pool page's 30s: every signed-in tab sits on the homepage,
+// and the rail is a glance, not a working surface.
+const RAIL_PITCH_REFRESH_MS = 3 * 60_000
+
+function UnclaimedPitchesModule({ now }: { now: Date }) {
   const { data: session } = useSession()
-  const { pitches, hasData, isLoading, error, mutate } = usePitches()
+  const { pitches, hasData, error, mutate } = usePitches({ refreshInterval: RAIL_PITCH_REFRESH_MS })
   const { shown, more } = unclaimedPitches(pitches)
-  const now = new Date()
   const canFile = !!session && canCreateContent(session.user.appRole)
 
   return (
     <RailCard title="Unclaimed pitches">
-      {isLoading && !hasData ? (
-        <RailSkeleton />
-      ) : error && !hasData ? (
+      {/* The error first: SWR retries a failed load, and showing the skeleton
+          during each retry would flicker between it and the message. */}
+      {error && !hasData ? (
         <p className="p-3.5 text-sm text-muted-foreground">Pitches couldn&apos;t be loaded.</p>
+      ) : !hasData ? (
+        <RailSkeleton />
       ) : shown.length === 0 ? (
         <p className="p-3.5 text-sm text-muted-foreground">No unclaimed pitches.</p>
       ) : (
@@ -103,24 +131,24 @@ function UnclaimedPitchesModule() {
       <div className="flex flex-wrap items-center justify-between gap-2 border-t px-3.5 py-2.5">
         {canFile && <FilePitchDialog triggerVariant="outline" onFiled={() => mutate()} />}
         {/* Once loaded, the link says how many more are waiting when the rail can't show them all. */}
-        <RailLink href="/budget/pitches">{hasData && more > 0 ? moreUnclaimedLabel(more) : "All pitches"}</RailLink>
+        <RailLink href="/budget/pitches">{more > 0 ? moreUnclaimedLabel(more) : "All pitches"}</RailLink>
       </div>
     </RailCard>
   )
 }
 
-function UpcomingShiftsModule() {
+function UpcomingShiftsModule({ now }: { now: Date }) {
   const { data: session } = useSession()
-  const { start, end } = shiftRailWindow(scheduleToday())
-  const { days, hasData, isLoading, error } = useShifts(start, end)
+  const { start, end } = shiftRailWindow(pacificDateString(now))
+  const { days, hasData, error } = useShifts(start, end)
   const myPersonId = session?.user?.personId ?? null
 
   return (
     <RailCard title="Upcoming shifts">
-      {isLoading && !hasData ? (
-        <RailSkeleton />
-      ) : error && !hasData ? (
+      {error && !hasData ? (
         <p className="p-3.5 text-sm text-muted-foreground">Shifts couldn&apos;t be loaded.</p>
+      ) : !hasData ? (
+        <RailSkeleton />
       ) : days.length === 0 ? (
         <p className="p-3.5 text-sm text-muted-foreground">No shift days in the next two weeks.</p>
       ) : (

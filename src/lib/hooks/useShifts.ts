@@ -34,7 +34,8 @@ interface ShiftsResponse {
 }
 
 /** Shift days (weekends + observed holidays) over an arbitrary window
- *  (GET /api/schedule/shifts), for /schedule/shifts. Roster-wide, read-open —
+ *  (GET /api/schedule/shifts), for /schedule/shifts and the homepage rail's
+ *  next-three-days module. Roster-wide, read-open —
  *  no session dependency. */
 export function useShifts(start: string, end: string) {
   const { data, isLoading, error, mutate } = useSWR<ShiftsResponse>(`/api/schedule/shifts?start=${start}&end=${end}`)

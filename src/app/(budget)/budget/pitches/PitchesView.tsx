@@ -8,6 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { PitchRow } from "@/components/budget/PitchRow"
 import { usePitches } from "@/lib/hooks/usePitches"
 import { FilePitchDialog } from "@/components/budget/FilePitchDialog"
+import { canCreateContent } from "@/lib/utils"
 import type { PitchListItem } from "@/types"
 
 export function PitchesView() {
@@ -50,7 +51,8 @@ export function PitchesView() {
             Story ideas nobody owns yet. Visible to everyone until claimed and sent to budget.
           </p>
         </div>
-        <FilePitchDialog onFiled={() => mutate()} />
+        {/* POST /api/pitches requires canCreateContent; don't offer a dialog that would be refused. */}
+        {session && canCreateContent(session.user.appRole) && <FilePitchDialog onFiled={() => mutate()} />}
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
