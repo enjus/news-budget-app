@@ -47,7 +47,7 @@ describe("navSections", () => {
   const ctx = { appRole: "PRODUCER", personId: null, teamsLabel: "Team" }
 
   it("lists sections in top-bar order", () => {
-    expect(navSections(ctx).map((s) => s.id)).toEqual(["budget", "pitches", "requests", "schedule", "admin"])
+    expect(navSections(ctx).map((s) => s.id)).toEqual(["budget", "pitches", "sources", "requests", "schedule", "admin"])
   })
 
   it("hides role-gated Budget tabs for a producer without a linked person", () => {
@@ -124,6 +124,43 @@ describe("Requests section", () => {
 
   it("stays hidden for a viewer even with the flag on (the URL still works)", async () => {
     expect((await requestsFor("true", "VIEWER")).enabled).toBe(false)
+  })
+})
+
+// Like Requests, the Sources item depends on a build-time flag.
+describe("Sources section", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.resetModules()
+  })
+
+  async function sourcesFor(flag: string, appRole: string) {
+    vi.stubEnv("NEXT_PUBLIC_SOURCES_ENABLED", flag)
+    vi.resetModules()
+    const nav = await import("./nav")
+    return nav.navSections({ appRole, personId: null, teamsLabel: "Team" }).find((s) => s.id === "sources")!
+  }
+
+  it("is hidden for everyone while the flag is off", async () => {
+    for (const role of ["VIEWER", "PRODUCER", "ADMIN"]) {
+      expect((await sourcesFor("false", role)).enabled, role).toBe(false)
+    }
+  })
+
+  it("shows in the top bar for every role once the flag is on", async () => {
+    for (const role of ["VIEWER", "PRODUCER", "ADMIN"]) {
+      const section = await sourcesFor("true", role)
+      expect(section.enabled, role).toBe(true)
+      expect(section.inTopBar).toBe(true)
+      expect(section.href).toBe("/sources")
+    }
+  })
+
+  it("owns every /sources path", async () => {
+    const nav = await import("./nav")
+    for (const p of ["/sources", "/sources/new", "/sources/abc/edit", "/sources/groups"]) {
+      expect(nav.sectionForPath(p)).toBe("sources")
+    }
   })
 })
 

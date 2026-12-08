@@ -32,6 +32,10 @@ model User {
   availabilityUpdated Availability[] @relation("availabilityUpdated")
   shiftsCreated ShiftAssignment[] @relation("shiftsCreated")
   visualDeskRoutingUpdated VisualDeskRouting[] @relation("visualDeskRoutingUpdated")
+  sourcesCreated      Source[]         @relation("sourcesCreated")
+  sourcesDoNotContact Source[]         @relation("sourcesDoNotContact")
+  sourceGroupsCreated SourceGroup[]    @relation("sourceGroupsCreated")
+  sourceRevisions     SourceRevision[]
 
   @@index([appRole])
 }
@@ -451,8 +455,9 @@ model VideoAssignment {
   @@unique([videoId, personId, role])
 }
 
-// Comments hang off either a Story or a Video — exactly one of storyId/videoId
-// is set. Prisma can't express that, so the API layer enforces it.
+// Comments hang off a Story, a Video or a Source (its contact log) — exactly
+// one of storyId/videoId/sourceId is set. Prisma can't express that, so the
+// API layer (src/lib/comments.ts) enforces it.
 model Comment {
   id         String    @id @default(cuid())
   body       String
@@ -460,6 +465,8 @@ model Comment {
   storyId    String?
   video      Video?    @relation(fields: [videoId], references: [id], onDelete: Cascade)
   videoId    String?
+  source     Source?   @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  sourceId   String?
   // SetNull plus a denormalized name, so a deleted user's comments keep their byline.
   author     User?     @relation(fields: [authorId], references: [id], onDelete: SetNull)
   authorId   String?
@@ -472,6 +479,7 @@ model Comment {
 
   @@index([storyId, createdAt])
   @@index([videoId, createdAt])
+  @@index([sourceId, createdAt])
 }
 
 model CommentMention {
@@ -526,4 +534,137 @@ model Announcement {
   updatedAt DateTime  @updatedAt
 
   @@index([endDate])
+}
+
+// ── Sources (issue #134): the shared newsroom contact book ──────────────────
+// Full detail in docs/sources.md. Every write path to a Source (and its
+// phones, emails and group memberships) also writes a SourceRevision in the
+// same transaction, so History is complete.
+
+model Source {
+  id              String  @id @default(cuid())
+  name            String
+  // sourceNameKey(name) (src/lib/sources.ts): the duplicate-check match key.
+  nameKey         String
+  title           String?
+  pronouns        String?
+  notes           String?
+  xHandle         String?
+  blueskyHandle   String?
+  linkedinSlug    String?
+  instagramHandle String?
+
+  // Set and cleared only by /api/sources/[id]/do-not-contact (hasAdminAccess).
+  doNotContact        Boolean   @default(false)
+  doNotContactReason  String?
+  doNotContactSetBy   User?     @relation("sourcesDoNotContact", fields: [doNotContactSetById], references: [id], onDelete: SetNull)
+  doNotContactSetById String?
+  doNotContactSetAt   DateTime?
+
+  archivedAt        DateTime?
+  createdBy         User?     @relation("sourcesCreated", fields: [createdById], references: [id], onDelete: SetNull)
+  createdById       String?
+  createdAt         DateTime  @default(now())
+  // "Last updated": when the record itself was last edited. Deliberately not
+  // @updatedAt (that would also move on internal writes like last contact);
+  // every save path sets it explicitly.
+  updatedAt         DateTime  @default(now())
+  updatedByName     String?
+  // "Last contact": the newest comment's time and author, kept in step by
+  // comment create/delete so the list can sort on it.
+  lastContactAt     DateTime?
+  lastContactByName String?
+  // Optimistic lock: every save replaces the phone/email/group lists whole.
+  version           Int       @default(1)
+
+  phones      SourcePhone[]
+  emails      SourceEmail[]
+  memberships SourceGroupMember[]
+  revisions   SourceRevision[]
+  comments    Comment[]
+
+  @@index([nameKey])
+  @@index([name])
+  @@index([lastContactAt])
+  @@index([updatedAt])
+  @@index([archivedAt])
+}
+
+model SourcePhone {
+  id        String  @id @default(cuid())
+  source    Source  @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  sourceId  String
+  // PhoneLabel: CELL | OFFICE | MAIN | MEDIA | FAX | OTHER
+  label     String
+  number    String // E.164, via normalizeSourcePhone()
+  extension String?
+  sortOrder Int     @default(0)
+
+  @@index([sourceId, sortOrder])
+  @@index([number])
+}
+
+model SourceEmail {
+  id        String @id @default(cuid())
+  source    Source @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  sourceId  String
+  // EmailLabel: WORK | PERSONAL | PRESS | OTHER
+  label     String
+  email     String // stored lowercase
+  sortOrder Int    @default(0)
+
+  @@index([sourceId, sortOrder])
+  @@index([email])
+}
+
+// A tree: each group has one optional parent. Names are unique among siblings
+// ignoring case. parentKey (parentId ?? "") exists because a unique index on
+// (parentId, nameKey) wouldn't stop two same-named top-level groups: Postgres
+// treats NULLs as distinct, and Prisma 5 can't express NULLS NOT DISTINCT.
+model SourceGroup {
+  id          String        @id @default(cuid())
+  name        String
+  nameKey     String
+  parent      SourceGroup?  @relation("sourceGroupTree", fields: [parentId], references: [id], onDelete: Restrict)
+  parentId    String?
+  parentKey   String
+  children    SourceGroup[] @relation("sourceGroupTree")
+  description String?
+  createdBy   User?         @relation("sourceGroupsCreated", fields: [createdById], references: [id], onDelete: SetNull)
+  createdById String?
+  archivedAt  DateTime?
+  createdAt   DateTime      @default(now())
+
+  members SourceGroupMember[]
+
+  @@unique([parentKey, nameKey])
+  @@index([parentId])
+}
+
+model SourceGroupMember {
+  id       String      @id @default(cuid())
+  source   Source      @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  sourceId String
+  group    SourceGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  groupId  String
+  role     String? // "District 3", "Chair": belongs to the membership
+
+  @@unique([sourceId, groupId])
+  @@index([groupId])
+}
+
+model SourceRevision {
+  id         String   @id @default(cuid())
+  source     Source   @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  sourceId   String
+  // RevisionKind: CREATE | EDIT | IMPORT | ARCHIVE | RESTORE | DO_NOT_CONTACT
+  kind       String
+  // SourceSnapshot (src/lib/sources.ts): the whole record after the change.
+  snapshot   Json
+  editedBy   User?    @relation(fields: [editedById], references: [id], onDelete: SetNull)
+  editedById String?
+  editorName String
+  createdAt  DateTime @default(now())
+
+  @@index([sourceId, createdAt])
 }

@@ -1,13 +1,13 @@
 import type { Metadata } from "next"
 import { hasAdminAccess, canViewMyTeams, canCreateContent } from "@/lib/utils"
-import { VISUAL_REQUESTS_ENABLED } from "@/lib/features"
+import { SOURCES_ENABLED, VISUAL_REQUESTS_ENABLED } from "@/lib/features"
 
 // Single source of truth for the two-level nav: TopNav renders the sections,
 // SectionTabNav renders the active section's tabs, and the mobile menu
 // renders both. Budget is one tool among several (Schedule, Pitches), so
 // its old top-level links (Daily, Enterprise, …) live here as tabs.
 
-export type NavSectionId = "budget" | "pitches" | "requests" | "schedule" | "admin"
+export type NavSectionId = "budget" | "pitches" | "sources" | "requests" | "schedule" | "admin"
 
 export interface NavContext {
   appRole: string
@@ -76,6 +76,18 @@ const SECTIONS: SectionDef[] = [
     href: "/budget/pitches",
     match: ["/budget/pitches"],
     enabled: true,
+    inTopBar: true,
+    tabs: () => [],
+  },
+  {
+    // The shared newsroom contact book (issue #134). Every signed-in user can
+    // read it, so the item shows for everyone once the flag is on. No tabs:
+    // /sources/groups and /sources/import are linked from the list's header.
+    id: "sources",
+    label: "Sources",
+    href: "/sources",
+    match: ["/sources"],
+    enabled: () => SOURCES_ENABLED,
     inTopBar: true,
     tabs: () => [],
   },
