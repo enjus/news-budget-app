@@ -1,5 +1,6 @@
 import type { Story, Person, StoryAssignment, Visual, Video, VideoAssignment, Team, TeamMember, StoryTag, Prisma } from "@prisma/client";
 import type { ROSTER_LIST_SELECT, ROSTER_PROFILE_SELECT } from "@/lib/roster-query";
+import type { SourceDetailPayload } from "@/lib/sources-server";
 
 export type { Story, Person, StoryAssignment, Visual, Video, VideoAssignment, Team, TeamMember, StoryTag };
 
@@ -245,4 +246,57 @@ export interface VisualRequestList {
   requests: VisualRequestListItem[];
   /** True when more rows matched than GET /api/visuals returns (REQUEST_LIST_CAP). */
   truncated: boolean;
+}
+
+// ─── Sources (issue #134) ──────────────────────────────────────────────────
+
+/** GET /api/source-groups: flat; the client builds the tree. */
+export interface SourceGroupItem {
+  id: string;
+  name: string;
+  parentId: string | null;
+  description: string | null;
+  archivedAt: string | null;
+  /** Live sources directly in the group. */
+  memberCount: number;
+  /** Distinct live sources in the group or below it. */
+  totalCount: number;
+}
+
+export interface SourceMembershipView {
+  groupId: string;
+  role: string | null;
+  path: string;
+}
+
+/** A card on /sources (GET /api/sources). */
+export interface SourceListItem {
+  id: string;
+  name: string;
+  title: string | null;
+  doNotContact: boolean;
+  archivedAt: string | null;
+  updatedAt: string;
+  updatedByName: string | null;
+  lastContactAt: string | null;
+  lastContactByName: string | null;
+  groups: SourceMembershipView[];
+}
+
+export interface SourceListPage {
+  sources: SourceListItem[];
+  hasMore: boolean;
+}
+
+/** GET /api/sources/[id]: the source page, contact log included. */
+export type SourceDetail = SourceDetailPayload;
+
+/** GET /api/sources/[id]/history, newest first. */
+export interface SourceRevisionView {
+  id: string;
+  kind: string;
+  editorName: string;
+  createdAt: string;
+  note: string | null;
+  changes: { field: string; before: string | null; after: string | null }[];
 }

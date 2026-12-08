@@ -20,9 +20,11 @@ import { tokenizeCommentBody } from "@/lib/comment-text"
 import type { CommentWithAuthor } from "@/types/index"
 
 interface CommentSectionProps {
-  /** Exactly one of storyId / videoId. */
+  /** Exactly one of storyId / videoId / sourceId. On a source this is its
+   *  contact log: the copy changes and there's no team to notify. */
   storyId?: string
   videoId?: string
+  sourceId?: string
   comments: CommentWithAuthor[]
   onUpdate: () => void
   readOnly?: boolean
@@ -30,20 +32,35 @@ interface CommentSectionProps {
    *  anyone: `hasNotifiableTeam()` applies the server's rule (active staff
    *  only, visual credits in a notifiable status only, minus the poster).
    *  Without a notifiable person the button would post and silently notify
-   *  nobody, so it's hidden rather than disabled. Videos have no visuals. */
-  team: { assignments: TeamMember[]; visuals?: TeamVisual[] }
+   *  nobody, so it's hidden rather than disabled. Videos have no visuals,
+   *  and sources have no team at all (leave it out). */
+  team?: { assignments: TeamMember[]; visuals?: TeamVisual[] }
 }
 
 export function CommentSection({
   storyId,
   videoId,
+  sourceId,
   comments,
   onUpdate,
   readOnly,
   team,
 }: CommentSectionProps) {
   const { data: session } = useSession()
-  const hasAssignments = hasNotifiableTeam(team.assignments, team.visuals, session?.user?.email)
+  const hasAssignments = team
+    ? hasNotifiableTeam(team.assignments, team.visuals, session?.user?.email)
+    : false
+  const copy = sourceId
+    ? {
+        heading: "Contact log",
+        empty: "No contacts logged yet.",
+        placeholder: "Log a contact or add a note — type @ to tag someone",
+      }
+    : {
+        heading: "Comments",
+        empty: "No comments yet.",
+        placeholder: "Add a comment — type @ to tag someone",
+      }
 
   const [body, setBody] = useState("")
   const [mentionIds, setMentionIds] = useState<string[]>([])
@@ -56,7 +73,9 @@ export function CommentSection({
 
   const collectionPath = storyId
     ? `/api/stories/${storyId}/comments`
-    : `/api/videos/${videoId}/comments`
+    : sourceId
+      ? `/api/sources/${sourceId}/comments`
+      : `/api/videos/${videoId}/comments`
 
   async function handlePost(notifyAll: boolean) {
     if (!body.trim()) return
@@ -138,7 +157,7 @@ export function CommentSection({
     // scroll-mt clears the sticky h-14 TopNav when jumped to via #comments.
     <div id="comments" className="space-y-3 scroll-mt-20">
       <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
-        Comments
+        {copy.heading}
       </h3>
 
       {comments.length > 0 ? (
@@ -232,7 +251,7 @@ export function CommentSection({
           })}
         </div>
       ) : (
-        <p className="text-sm text-muted-foreground">No comments yet.</p>
+        <p className="text-sm text-muted-foreground">{copy.empty}</p>
       )}
 
       {!readOnly && (
@@ -244,7 +263,7 @@ export function CommentSection({
               setBody(v)
               setMentionIds(ids)
             }}
-            placeholder="Add a comment — type @ to tag someone"
+            placeholder={copy.placeholder}
             aria-label="Add a comment"
           />
           <div className="flex flex-wrap items-center gap-2">

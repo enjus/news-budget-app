@@ -152,7 +152,13 @@ export interface CommentedItem {
    *  and budgetLine are placeholders derived from the tip, so pitch emails
    *  show the tip and claim status instead. */
   pitch?: PitchInfo;
+  /** Set when the item is a source (its contact log). Sources have no slug
+   *  or budget line, so their emails name the source instead. */
+  source?: { name: string; title: string | null };
 }
+
+/** What a comment hangs off: Comment has exactly one of storyId/videoId/sourceId. */
+export type CommentKind = "story" | "video" | "source";
 
 export interface PitchInfo {
   /** The tip as filed (pitchText, falling back to budgetLine). */
@@ -168,7 +174,7 @@ export interface PitchInfo {
 
 interface CommentNotification {
   item: CommentedItem;
-  kind: "story" | "video";
+  kind: CommentKind;
   authorName: string;
   body: string;
   recipients: string[];
@@ -214,8 +220,10 @@ export function pitchStatusLine(pitch: PitchInfo, today = todayString()): string
   return parts.join(" · ");
 }
 
-function commentLink(kind: "story" | "video", id: string): string {
-  return `${APP_URL}/${kind === "story" ? "stories" : "videos"}/${id}`;
+const COMMENT_PATHS: Record<CommentKind, string> = { story: "stories", video: "videos", source: "sources" };
+
+function commentLink(kind: CommentKind, id: string): string {
+  return `${APP_URL}/${COMMENT_PATHS[kind]}/${id}`;
 }
 
 function commentEmail(
@@ -244,6 +252,23 @@ function commentEmail(
     return { text, html };
   }
 
+  if (item.source) {
+    const who = item.source.title ? `${item.source.name}, ${item.source.title}` : item.source.name;
+    const text =
+      `${lead}\n\n` +
+      `Source: ${who}\n\n` +
+      `${authorName} wrote:\n${body}\n\n` +
+      `View the source: ${link}`;
+
+    const html =
+      `<p>${escapeHtml(lead)}</p>` +
+      `<p><strong>Source:</strong> ${escapeHtml(who)}</p>` +
+      `<p><strong>${escapeHtml(authorName)} wrote:</strong><br>${linkifyToHtml(body)}</p>` +
+      `<p><a href="${link}">View the source in the News Budget</a></p>`;
+
+    return { text, html };
+  }
+
   const text =
     `${lead}\n\n` +
     `${item.slug}: ${item.budgetLine}\n\n` +
@@ -259,15 +284,15 @@ function commentEmail(
   return { text, html };
 }
 
-/** Subject line naming the item: the slug, or "pitch: " plus the tip's start. */
-function commentSubject(item: CommentedItem, prefix: string): string {
-  return item.pitch
-    ? `${prefix} pitch: ${truncateAtWord(item.pitch.text, PITCH_SUBJECT_MAX)}`
-    : `${prefix} ${item.slug}`;
+/** Subject line naming the item: the slug, "pitch: " plus the tip's start, or "source: " plus the name. */
+export function commentSubject(item: CommentedItem, prefix: string): string {
+  if (item.pitch) return `${prefix} pitch: ${truncateAtWord(item.pitch.text, PITCH_SUBJECT_MAX)}`;
+  if (item.source) return `${prefix} source: ${truncateAtWord(item.source.name, PITCH_SUBJECT_MAX)}`;
+  return `${prefix} ${item.slug}`;
 }
 
-/** "a story", "a video", "a pitch" or "a shelved pitch". */
-function itemNoun(item: CommentedItem, kind: "story" | "video"): string {
+/** "a story", "a video", "a source", "a pitch" or "a shelved pitch". */
+function itemNoun(item: CommentedItem, kind: CommentKind): string {
   if (!item.pitch) return `a ${kind}`;
   return item.pitch.shelved ? "a shelved pitch" : "a pitch";
 }

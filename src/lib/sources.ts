@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client"
 import { parsePhoneNumberFromString } from "libphonenumber-js/min"
 import { safeCsvText } from "@/lib/csv"
 import { formatPhone } from "@/lib/roster"
-import { canCreateContent, hasAdminAccess, hasElevatedAccess, pacificDateString } from "@/lib/utils"
+import { canCreateContent, hasAdminAccess, hasElevatedAccess, pacificDateString, todayString } from "@/lib/utils"
 
 // Pure helpers for Sources (issue #134), the shared newsroom contact book:
 // permissions, the duplicate-check name key, phone extensions, the group
@@ -169,6 +169,21 @@ export function phoneDisplay(number: string, extension?: string | null): string 
   return `${formatPhone(number)}${extension ? ` ext. ${extension}` : ""}`
 }
 
+// ─── Dates ───────────────────────────────────────────────────────────────────
+
+/** "Mar 4", or "Mar 4, 2025" outside the current year, in Pacific time. For
+ *  "Info updated" and "Last contact" (genuine instants, not pub times). */
+export function shortDatePacific(date: Date | string, today = todayString()): string {
+  const d = typeof date === "string" ? new Date(date) : date
+  const sameYear = pacificDateString(d).slice(0, 4) === today.slice(0, 4)
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Los_Angeles",
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  }).format(d)
+}
+
 // ─── Group tree ──────────────────────────────────────────────────────────────
 
 export interface GroupNode {
@@ -229,6 +244,19 @@ export function groupDescendantIds(groups: GroupNode[], rootId: string): string[
 export function wouldCreateCycle(groups: GroupNode[], groupId: string, newParentId: string | null): boolean {
   if (!newParentId) return false
   return groupDescendantIds(groups, groupId).includes(newParentId)
+}
+
+/**
+ * Groups hidden from pickers: archived ones and everything below them, so
+ * archiving "2025 Session" also retires its subcommittees from new use.
+ * Existing memberships are untouched.
+ */
+export function hiddenGroupIds(groups: (GroupNode & { archivedAt: Date | string | null })[]): Set<string> {
+  const hidden = new Set<string>()
+  for (const g of groups) {
+    if (g.archivedAt) for (const id of groupDescendantIds(groups, g.id)) hidden.add(id)
+  }
+  return hidden
 }
 
 // ─── Revision snapshots ──────────────────────────────────────────────────────

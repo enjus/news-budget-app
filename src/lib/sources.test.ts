@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest"
 import {
   sourceNameKey, groupNameKey, splitPhoneExtension, normalizeSourcePhone, normalizeExtension, telHref,
-  groupPath, groupDescendantIds, wouldCreateCycle, buildSnapshot, diffSnapshots, findDuplicates,
+  groupPath, groupDescendantIds, wouldCreateCycle, hiddenGroupIds, buildSnapshot, diffSnapshots, findDuplicates,
   duplicateReasonText, buildSourcesCsv, SOURCES_CSV_HEADER, canSetDoNotContact, canWriteSources,
-  canArchiveSourceGroup, canDeleteSourceGroup, canAdministerSources,
+  canArchiveSourceGroup, canDeleteSourceGroup, canAdministerSources, shortDatePacific,
   type SourceSnapshot, type SnapshotInput,
 } from "@/lib/sources"
 
@@ -110,6 +110,11 @@ describe("group tree", () => {
     expect(wouldCreateCycle(groups, "pol", "pol")).toBe(true)
     expect(wouldCreateCycle(groups, "s27", "gov")).toBe(false)
     expect(wouldCreateCycle(groups, "s27", null)).toBe(false)
+  })
+
+  it("hides archived groups and everything below them", () => {
+    const withArchive = groups.map((g) => ({ ...g, archivedAt: g.id === "leg" ? new Date() : null }))
+    expect([...hiddenGroupIds(withArchive)].sort()).toEqual(["leg", "s27"])
   })
 
   it("survives a corrupt loop without hanging", () => {
@@ -251,5 +256,13 @@ describe("buildSourcesCsv", () => {
     expect(rows[1][11]).toBe("Yes")
     expect(rows[1][12]).toBe("Ask Maria")
     expect(rows[1][16]).toBe("2026-12-01")
+  })
+})
+
+describe("shortDatePacific", () => {
+  it("uses the Pacific date and adds the year only outside the current one", () => {
+    // 2026-03-05 03:00 UTC is still Mar 4 in Portland.
+    expect(shortDatePacific(new Date("2026-03-05T03:00:00Z"), "2026-12-08")).toBe("Mar 4")
+    expect(shortDatePacific(new Date("2025-03-05T20:00:00Z"), "2026-12-08")).toBe("Mar 5, 2025")
   })
 })

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest"
-import { truncateAtWord, notesForEmail, pitchStatusLine, notifiableEmail, collectEmails } from "@/lib/notifications"
+import { truncateAtWord, notesForEmail, pitchStatusLine, notifiableEmail, collectEmails, commentSubject } from "@/lib/notifications"
 
 const TIP =
   "Tipster says Multnomah County's new shelter on SE 82nd won't open until spring — contractor walked off the job"
@@ -182,5 +182,19 @@ describe("notesForEmail", () => {
     const { text, truncated } = notesForEmail("a".repeat(50), 10)
     expect(truncated).toBe(true)
     expect(text).toBe("a".repeat(10) + "…")
+  })
+})
+
+describe("commentSubject", () => {
+  const base = { id: "x", slug: "COUNCIL VOTE", budgetLine: "Council votes on budget" }
+
+  it("names a story or video by its slug", () => {
+    expect(commentSubject(base, "You were mentioned on")).toBe("You were mentioned on COUNCIL VOTE")
+  })
+
+  it("names a source by its name, not the placeholder slug", () => {
+    expect(
+      commentSubject({ ...base, source: { name: "Jane Smith", title: "Commissioner" } }, "You were mentioned on")
+    ).toBe("You were mentioned on source: Jane Smith")
   })
 })

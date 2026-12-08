@@ -661,6 +661,8 @@ model SourceRevision {
   kind       String
   // SourceSnapshot (src/lib/sources.ts): the whole record after the change.
   snapshot   Json
+  // The reason given when do-not-contact is cleared (a set reason is in the snapshot).
+  note       String?
   editedBy   User?    @relation(fields: [editedById], references: [id], onDelete: SetNull)
   editedById String?
   editorName String

@@ -10,8 +10,10 @@ import {
   notifiableEmail,
   notifyCommentMention,
   notifyCommentTeam,
+  type CommentKind,
   type CommentedItem,
 } from "@/lib/notifications";
+import { SHARED_SOURCE_WHERE } from "@/lib/sources";
 
 /** Relations every comment response carries. */
 export const commentInclude = {
@@ -22,29 +24,47 @@ export const commentInclude = {
 /** Comments oldest-first, the way a conversation reads. */
 export const commentOrderBy = { createdAt: "asc" } as const;
 
-type Kind = "story" | "video";
+type Kind = CommentKind;
+
+const NOT_FOUND: Record<Kind, string> = {
+  story: "Story not found",
+  video: "Video not found",
+  source: "Source not found",
+};
+
+/** The one parent column a comment of this kind sets (exactly one is ever set). */
+function parentColumn(kind: Kind, parentId: string) {
+  return kind === "story"
+    ? { storyId: parentId }
+    : kind === "video"
+      ? { videoId: parentId }
+      : { sourceId: parentId };
+}
+
+async function parentExists(kind: Kind, parentId: string): Promise<boolean> {
+  const select = { id: true } as const;
+  const found =
+    kind === "story"
+      ? await prisma.story.findUnique({ where: { id: parentId }, select })
+      : kind === "video"
+        ? await prisma.video.findUnique({ where: { id: parentId }, select })
+        : await prisma.source.findFirst({ where: { ...SHARED_SOURCE_WHERE, id: parentId }, select });
+  return !!found;
+}
 
 /**
- * GET handler shared by /api/stories/[id]/comments and /api/videos/[id]/comments.
+ * GET handler shared by the story, video and source comment collections.
  * Any request that got past the auth middleware can read — off-budget drafts
  * are no longer gated (see CLAUDE.md's "Off-budget draft visibility" design
- * decision), same as the parent story/video detail route.
+ * decision), same as the parent detail route.
  */
 export async function listComments(kind: Kind, parentId: string) {
-  const parent =
-    kind === "story"
-      ? await prisma.story.findUnique({ where: { id: parentId }, select: { id: true } })
-      : await prisma.video.findUnique({ where: { id: parentId }, select: { id: true } });
-
-  if (!parent) {
-    return NextResponse.json(
-      { error: kind === "story" ? "Story not found" : "Video not found" },
-      { status: 404 }
-    );
+  if (!(await parentExists(kind, parentId))) {
+    return NextResponse.json({ error: NOT_FOUND[kind] }, { status: 404 });
   }
 
   const comments = await prisma.comment.findMany({
-    where: kind === "story" ? { storyId: parentId } : { videoId: parentId },
+    where: parentColumn(kind, parentId),
     include: commentInclude,
     orderBy: commentOrderBy,
   });
@@ -53,8 +73,10 @@ export async function listComments(kind: Kind, parentId: string) {
 }
 
 /**
- * POST handler shared by both comment collections. Creates the comment, then
- * fires notification emails without blocking the response:
+ * POST handler shared by the comment collections. Creates the comment, then
+ * fires notification emails without blocking the response. On a source (its
+ * contact log) the comment also becomes the source's "last contact", in the
+ * same transaction, and there's no team, so notifyAll is ignored:
  *
  *  - mentioned People are always emailed (plain "Post" included);
  *  - the item's team is emailed only when notifyAll is true, minus anyone
@@ -116,13 +138,17 @@ export async function createComment(
     kind === "video"
       ? await prisma.video.findUnique({ where: { id: parentId }, select: parentSelect })
       : null;
+  const sourceParent =
+    kind === "source"
+      ? await prisma.source.findFirst({
+          where: { ...SHARED_SOURCE_WHERE, id: parentId },
+          select: { id: true, name: true, title: true },
+        })
+      : null;
   const parent = storyParent ?? videoParent;
 
-  if (!parent) {
-    return NextResponse.json(
-      { error: kind === "story" ? "Story not found" : "Video not found" },
-      { status: 404 }
-    );
+  if (!parent && !sourceParent) {
+    return NextResponse.json({ error: NOT_FOUND[kind] }, { status: 404 });
   }
 
   const mentioned = mentionIds.length
@@ -141,37 +167,54 @@ export async function createComment(
 
   const authorName = session.user.name || session.user.email || "Unknown user";
 
-  const comment = await prisma.comment.create({
-    data: {
-      body,
-      authorId: session.user.id,
-      authorName,
-      ...(kind === "story" ? { storyId: parentId } : { videoId: parentId }),
-      mentions: { create: mentioned.map((p) => ({ personId: p.id })) },
-    },
-    include: commentInclude,
+  const comment = await prisma.$transaction(async (tx) => {
+    const created = await tx.comment.create({
+      data: {
+        body,
+        authorId: session.user.id,
+        authorName,
+        ...parentColumn(kind, parentId),
+        mentions: { create: mentioned.map((p) => ({ personId: p.id })) },
+      },
+      include: commentInclude,
+    });
+    if (sourceParent) {
+      await tx.source.update({
+        where: { id: sourceParent.id },
+        data: { lastContactAt: created.createdAt, lastContactByName: authorName },
+      });
+    }
+    return created;
   });
 
-  const item: CommentedItem = {
-    id: parent.id,
-    slug: parent.slug,
-    budgetLine: parent.budgetLine,
-    // A pitch's slug/budgetLine are placeholders derived from the tip, so its
-    // emails show the tip and claim status instead (see commentEmail()).
-    // Claims are single-claimant, so assignments[0] is the claimant.
-    ...(storyParent && !storyParent.onBudget && storyParent.pitchedAt
-      ? {
-          pitch: {
-            text: storyParent.pitchText?.trim() || storyParent.budgetLine,
-            claimantName: storyParent.assignments[0]
-              ? displayName(storyParent.assignments[0].person.name)
-              : null,
-            expiresAt: storyParent.expiresAt,
-            shelved: storyParent.status === "SHELVED",
-          },
-        }
-      : {}),
-  };
+  // A source has no slug or budget line; its emails use `source` instead.
+  const item: CommentedItem = parent
+    ? {
+        id: parent.id,
+        slug: parent.slug,
+        budgetLine: parent.budgetLine,
+        // A pitch's slug/budgetLine are placeholders derived from the tip, so its
+        // emails show the tip and claim status instead (see commentEmail()).
+        // Claims are single-claimant, so assignments[0] is the claimant.
+        ...(storyParent && !storyParent.onBudget && storyParent.pitchedAt
+          ? {
+              pitch: {
+                text: storyParent.pitchText?.trim() || storyParent.budgetLine,
+                claimantName: storyParent.assignments[0]
+                  ? displayName(storyParent.assignments[0].person.name)
+                  : null,
+                expiresAt: storyParent.expiresAt,
+                shelved: storyParent.status === "SHELVED",
+              },
+            }
+          : {}),
+      }
+    : {
+        id: sourceParent!.id,
+        slug: sourceParent!.name,
+        budgetLine: sourceParent!.title ?? "",
+        source: { name: sourceParent!.name, title: sourceParent!.title },
+      };
   const notification = { item, kind, authorName, body };
 
   // @-mentioning someone is always recorded (CommentMention above), but only
@@ -192,7 +235,8 @@ export async function createComment(
     );
   }
 
-  if (notifyAll) {
+  // A source has no team ("Post and Notify All" isn't offered there).
+  if (notifyAll && parent) {
     // Compared case-insensitively: User.email and Person.email are independent
     // columns, so the same human can be stored with different casing in each and
     // would otherwise receive both the mention and the team email.

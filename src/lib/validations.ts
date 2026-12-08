@@ -4,6 +4,10 @@ import { TAG_COLOR_KEYS, TAG_ICON_KEYS, TAG_KEY_PATTERN, RESERVED_TAG_KEYS, labe
 import { normalizeHandle, normalizePhone, SOCIAL_PLATFORM_LABELS, type SocialPlatform } from "@/lib/roster";
 import { ROSTER_LANGUAGE_CODES } from "@/lib/languages";
 import { DESK_NOTE_MAX, VISUAL_STATUSES, parseDataUrl, parseVisualLinks } from "@/lib/visual-requests";
+import {
+  EMAIL_LABELS, PHONE_LABELS, SOURCE_EMAILS_MAX, SOURCE_GROUPS_MAX, SOURCE_PHONES_MAX,
+  normalizeExtension, normalizeSourcePhone,
+} from "@/lib/sources";
 
 // ─── Shared length limits ──────────────────────────────────────────────────────
 // Story/video notes double as a pitch's "Source material & contact" field, where
@@ -828,3 +832,105 @@ export type AddTeamMemberInput = z.infer<typeof addTeamMemberSchema>;
 export type CreateCommentInput = z.infer<typeof createCommentSchema>;
 export type UpdateCommentInput = z.infer<typeof updateCommentSchema>;
 export type CreatePitchInput = z.infer<typeof createPitchSchema>;
+
+// ─── Sources (issue #134) ──────────────────────────────────────────────────
+// The edit form sends the whole record: phones, emails and group memberships
+// are replaced as lists. The do-not-contact fields are deliberately absent
+// from these schemas; only /api/sources/[id]/do-not-contact sets them.
+
+export const SOURCE_NOTES_MAX = 10_000;
+export const SOURCE_IMPORT_MAX_BYTES = 2_000_000;
+export const SOURCE_IMPORT_MAX_CONTACTS = 2_000;
+
+const sourcePhoneSchema = z
+  .object({
+    label: z.enum(PHONE_LABELS),
+    number: z.string().max(60),
+    extension: z.string().max(20).nullable().optional(),
+  })
+  .transform((v, ctx) => {
+    const phone = normalizeSourcePhone(v.number);
+    if (!phone) {
+      ctx.addIssue({ code: "custom", message: `Not a valid phone number: ${v.number}` });
+      return z.NEVER;
+    }
+    const extension = normalizeExtension(v.extension);
+    if (extension === undefined) {
+      ctx.addIssue({ code: "custom", message: "An extension can only be digits" });
+      return z.NEVER;
+    }
+    return { label: v.label, number: phone.number, extension: extension ?? phone.extension };
+  });
+
+const sourceEmailSchema = z.object({
+  label: z.enum(EMAIL_LABELS),
+  email: z.string().trim().toLowerCase().email("Invalid email address").max(200),
+});
+
+const sourceMembershipSchema = z.object({
+  groupId: z.string().cuid(),
+  role: optionalText(100),
+});
+
+export const sourceFieldsSchema = z.object({
+  name: z.string().trim().min(1, "Name is required").max(150),
+  title: optionalText(200),
+  pronouns: optionalText(40),
+  notes: optionalText(SOURCE_NOTES_MAX),
+  xHandle: socialHandleField("x"),
+  blueskyHandle: socialHandleField("bluesky"),
+  linkedinSlug: socialHandleField("linkedin"),
+  instagramHandle: socialHandleField("instagram"),
+  phones: z.array(sourcePhoneSchema).max(SOURCE_PHONES_MAX, `At most ${SOURCE_PHONES_MAX} phone numbers`).default([]),
+  emails: z
+    .array(sourceEmailSchema)
+    .max(SOURCE_EMAILS_MAX, `At most ${SOURCE_EMAILS_MAX} email addresses`)
+    .default([])
+    // The same address twice is a typo, not two entries.
+    .transform((list) => list.filter((e, i) => list.findIndex((x) => x.email === e.email) === i)),
+  groups: z
+    .array(sourceMembershipSchema)
+    .max(SOURCE_GROUPS_MAX, `At most ${SOURCE_GROUPS_MAX} groups`)
+    .default([])
+    .transform((list) => list.filter((g, i) => list.findIndex((x) => x.groupId === g.groupId) === i)),
+});
+export type SourceFieldsInput = z.input<typeof sourceFieldsSchema>;
+export type SourceFields = z.output<typeof sourceFieldsSchema>;
+
+export const createSourceSchema = sourceFieldsSchema;
+export const updateSourceSchema = sourceFieldsSchema.extend({ version: z.number().int() });
+export const archiveSourceSchema = z.object({ archived: z.boolean(), version: z.number().int() }).strict();
+
+export const doNotContactSchema = z.object({
+  doNotContact: z.boolean(),
+  reason: z.string().trim().min(1, "Give a reason").max(500),
+});
+
+// ">" separates levels in an import's CATEGORIES path, so a name can't contain it.
+const sourceGroupName = z
+  .string()
+  .trim()
+  .min(1, "Name is required")
+  .max(100)
+  .refine((n) => !n.includes(">"), "A group name can't contain “>”");
+
+export const createSourceGroupSchema = z.object({
+  name: sourceGroupName,
+  parentId: z.string().cuid().nullable().optional(),
+  description: optionalText(500),
+});
+
+export const updateSourceGroupSchema = z.object({
+  name: sourceGroupName.optional(),
+  parentId: z.string().cuid().nullable().optional(),
+  description: optionalText(500),
+  archived: z.boolean().optional(),
+});
+
+export const sourceImportPreviewSchema = z.object({
+  vcf: z.string().min(1, "The file is empty").max(SOURCE_IMPORT_MAX_BYTES, "The file is too large (2 MB at most)"),
+});
+
+export const sourceImportCommitSchema = sourceImportPreviewSchema.extend({
+  include: z.array(z.number().int().min(0)).max(SOURCE_IMPORT_MAX_CONTACTS),
+});
