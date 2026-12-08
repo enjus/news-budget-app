@@ -247,6 +247,39 @@ export function wouldCreateCycle(groups: GroupNode[], groupId: string, newParent
 }
 
 /**
+ * For an import preview: which levels of these paths don't exist yet and
+ * would be created, as display paths ("Politics › City Council"), each once.
+ * Matching ignores case, like the sibling-unique index.
+ */
+export function planGroupPaths(paths: string[][], existing: GroupNode[]): string[] {
+  const known = new Set(existing.map((g) => `${groupParentKey(g.parentId)}\u0000${groupNameKey(g.name)}`))
+  const ids = new Map(existing.map((g) => [`${groupParentKey(g.parentId)}\u0000${groupNameKey(g.name)}`, g.id]))
+  const created: string[] = []
+  const createdKeys = new Set<string>()
+  for (const path of paths) {
+    let parentKey = ""
+    const names: string[] = []
+    for (const part of path) {
+      names.push(part)
+      const key = `${parentKey}\u0000${groupNameKey(part)}`
+      if (known.has(key)) {
+        parentKey = ids.get(key)!
+        continue
+      }
+      // Not there yet: everything below is new too. A stand-in id keeps
+      // siblings of a new group distinct.
+      const pathKey = names.map(groupNameKey).join("\u0001")
+      if (!createdKeys.has(pathKey)) {
+        createdKeys.add(pathKey)
+        created.push(names.join(GROUP_PATH_SEPARATOR))
+      }
+      parentKey = `new:${pathKey}`
+    }
+  }
+  return created
+}
+
+/**
  * Groups hidden from pickers: archived ones and everything below them, so
  * archiving "2025 Session" also retires its subcommittees from new use.
  * Existing memberships are untouched.

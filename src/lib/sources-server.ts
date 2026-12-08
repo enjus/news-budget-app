@@ -110,6 +110,30 @@ export async function checkMembershipGroups(
   return null
 }
 
+const dupeSelect = {
+  id: true,
+  name: true,
+  title: true,
+  archivedAt: true,
+  phones: { select: { number: true } },
+  emails: { select: { email: true } },
+} satisfies Prisma.SourceSelect
+
+/** One query for every source sharing a name key, phone or email with any of the candidates. */
+export async function duplicateCandidates(
+  candidates: { name: string; phones: string[]; emails: string[] }[]
+) {
+  const keys = [...new Set(candidates.map((c) => sourceNameKey(c.name)).filter(Boolean))]
+  const phones = [...new Set(candidates.flatMap((c) => c.phones))]
+  const emails = [...new Set(candidates.flatMap((c) => c.emails.map((e) => e.toLowerCase())))]
+  const or: Prisma.SourceWhereInput[] = []
+  if (keys.length) or.push({ nameKey: { in: keys } })
+  if (phones.length) or.push({ phones: { some: { number: { in: phones } } } })
+  if (emails.length) or.push({ emails: { some: { email: { in: emails } } } })
+  if (or.length === 0) return []
+  return prisma.source.findMany({ where: { ...SHARED_SOURCE_WHERE, OR: or }, select: dupeSelect })
+}
+
 /**
  * Sources that might be the same person, from SQL candidates (same name key,
  * phone or email; archived included) narrowed and labeled by findDuplicates().
@@ -128,14 +152,7 @@ export async function duplicateMatches(
   if (or.length === 0) return []
   const existing = await prisma.source.findMany({
     where: { ...SHARED_SOURCE_WHERE, OR: or, ...(excludeId ? { id: { not: excludeId } } : {}) },
-    select: {
-      id: true,
-      name: true,
-      title: true,
-      archivedAt: true,
-      phones: { select: { number: true } },
-      emails: { select: { email: true } },
-    },
+    select: dupeSelect,
     take: 20,
   })
   return findDuplicates(candidate, existing, excludeId)
