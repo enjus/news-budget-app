@@ -27,12 +27,12 @@ Settled design, not to reopen without the user:
 - **`SourcePhone`** (E.164 `number`, optional `extension`, `label`) and **`SourceEmail`** (lowercase, `label`). Labels are `PHONE_LABELS` / `EMAIL_LABELS` in `src/lib/sources.ts`, stored as strings and validated in Zod.
 - **`SourceGroup`**: a tree through `parentId` (`Restrict`, so a group with children can't be deleted). Sibling names are unique via `@@unique([parentKey, nameKey])`, where `parentKey` is `parentId ?? ""`. A unique index on `parentId` alone wouldn't catch two same-named top-level groups, because Postgres treats NULLs as distinct. Every rename or move recomputes both keys. Names can't contain `>`, which is the CATEGORIES path separator. A move into the group's own subtree is refused (`wouldCreateCycle()`).
 - **`SourceGroupMember`**: source ↔ group with an optional `role` ("Spokesperson"). A source can be in many groups, and a group's list and filter include its descendants' members (`groupDescendantIds()`).
-- **`SourceRevision`**: `kind` (CREATE | EDIT | IMPORT | ARCHIVE | RESTORE | DO_NOT_CONTACT), the editor, an optional `note` (the do-not-contact reason), and a `snapshot` (`Json`, typed as `SourceSnapshot`) of the source **after** the write. Group memberships are snapshotted with their path as it was then, so a later rename or delete doesn't rewrite history. `GET /api/sources/[id]/history` diffs each snapshot against the one before it (`diffSnapshots()`).
+- **`SourceRevision`**: `kind` (CREATE | EDIT | IMPORT | ARCHIVE | RESTORE | DO_NOT_CONTACT), the editor, an optional `note` (the reason a do-not-contact flag was cleared), and a `snapshot` (`Json`, typed as `SourceSnapshot`) of the source **after** the write. Group memberships are snapshotted with their path as it was then, so a later rename or delete doesn't rewrite history. `GET /api/sources/[id]/history` diffs each snapshot against the one before it (`diffSnapshots()`).
 - **`Comment.sourceId`**: the contact log reuses `Comment`. A comment has exactly one of `storyId`, `videoId` or `sourceId`, enforced by the API.
 
 ### The revision invariant
 
-**Every write to a source, its phones, emails or memberships writes a `SourceRevision` in the same transaction** (`writeRevision()` in `src/lib/sources-server.ts`). The write paths are `POST /api/sources`, `PATCH /api/sources/[id]` (the form, or `{archived, version}`), `PUT/DELETE /api/sources/[id]/do-not-contact`, and the import. The groups page never edits memberships. A new write path must write a revision too, or History will show a gap.
+**Every write to a source, its phones, emails or memberships writes a `SourceRevision` in the same transaction** (`writeRevision()` in `src/lib/sources-server.ts`). The write paths are `POST /api/sources`, `PATCH /api/sources/[id]` (the form, or `{archived, version}`), `PUT /api/sources/[id]/do-not-contact`, and the import. The groups page never edits memberships. A new write path must write a revision too, or History will show a gap.
 
 Known gap: hard-deleting a group cascades its memberships without writing a revision on each affected source. Their next revision will show the group as removed.
 
@@ -44,7 +44,7 @@ Known gap: hard-deleting a group cascades its memberships without writing a revi
 
 ## Do-not-contact
 
-Set by an admin with a required reason (`PUT /api/sources/[id]/do-not-contact`), shown as a banner on the source and a marker on its card, and cleared with an optional reason (`DELETE`). Both write a `DO_NOT_CONTACT` revision with the reason as its `note`. The fields aren't in the create or update schemas, so the form can't change them.
+Set and cleared by an admin through `PUT /api/sources/[id]/do-not-contact` with `{ doNotContact, reason }`, where a reason is required both ways. While set, it shows as a banner on the source and a marker on its card, and the reason, setter and time live on `Source`. Both write a `DO_NOT_CONTACT` revision; when clearing, the reason is kept as the revision's `note`, since the source's own fields are nulled. The fields aren't in the create or update schemas, so the form can't change them.
 
 ## Phones
 
