@@ -19,8 +19,10 @@ export function EditSourceView({ id }: { id: string }) {
       ) : isLoading || !source ? (
         <Skeleton className="h-96 w-full" />
       ) : (
-        // Keyed by version so a reload after a conflict starts from the new copy.
-        <SourceForm key={source.version} source={source} />
+        // Keyed by id, not version: a background refetch after someone else's
+        // save mustn't remount the form and drop what's being typed. A save
+        // then hits the version check and says to reload.
+        <SourceForm key={source.id} source={source} />
       )}
     </div>
   )

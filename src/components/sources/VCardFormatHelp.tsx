@@ -21,7 +21,7 @@ export function VCardFormatHelp() {
       <div className="mt-3 space-y-3 text-muted-foreground">
         <p>
           vCard 3.0 or 4.0, one <code>BEGIN:VCARD</code> … <code>END:VCARD</code> block per contact, up to 2,000
-          contacts or 2 MB per file. Other properties (photos, addresses, birthdays) are ignored.
+          contacts or 1 MB per file. Other properties (photos, addresses, birthdays) are ignored.
         </p>
         <dl className="grid gap-x-3 gap-y-1.5 sm:grid-cols-[9rem_1fr]">
           {PROPERTIES.map(([name, text]) => (

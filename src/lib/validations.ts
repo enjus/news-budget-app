@@ -839,7 +839,9 @@ export type CreatePitchInput = z.infer<typeof createPitchSchema>;
 // from these schemas; only /api/sources/[id]/do-not-contact sets them.
 
 export const SOURCE_NOTES_MAX = 10_000;
-export const SOURCE_IMPORT_MAX_BYTES = 2_000_000;
+// Under nginx's default client_max_body_size (1 MiB), which the VPS config
+// doesn't raise; the browser checks the JSON it will send, not just the file.
+export const SOURCE_IMPORT_MAX_BYTES = 1_000_000;
 export const SOURCE_IMPORT_MAX_CONTACTS = 2_000;
 
 const sourcePhoneSchema = z
@@ -928,7 +930,7 @@ export const updateSourceGroupSchema = z.object({
 });
 
 export const sourceImportPreviewSchema = z.object({
-  vcf: z.string().min(1, "The file is empty").max(SOURCE_IMPORT_MAX_BYTES, "The file is too large (2 MB at most)"),
+  vcf: z.string().min(1, "The file is empty").max(SOURCE_IMPORT_MAX_BYTES, "The file is too large (1 MB at most)"),
 });
 
 export const sourceImportCommitSchema = sourceImportPreviewSchema.extend({

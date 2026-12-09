@@ -33,7 +33,12 @@ export function useSources(params: SourceListParams) {
       if (previous && !previous.hasMore) return null
       return listQuery(params, index * SOURCE_PAGE_SIZE)
     },
-    { revalidateFirstPage: false }
+    // The list is how people see an add, archive or delete they just made on
+    // another page, so a remount must refetch the first page: keep SWR's
+    // default revalidateFirstPage (false would serve the cached page), and
+    // no deduping (a remount inside the app-wide 10 s window would reuse it).
+    // A filter-function mutate() can't reach these keys: SWR skips $inf$ keys.
+    { dedupingInterval: 0 }
   )
   const sources = useMemo(() => (data ?? []).flatMap((p) => p.sources), [data])
   const hasMore = !!data?.[data.length - 1]?.hasMore

@@ -9,6 +9,7 @@ import { createSourceGroupSchema } from "@/lib/validations"
 import {
   SHARED_SOURCE_WHERE, canWriteSources, cleanGroupName, groupDescendantIds, groupNameKey, groupParentKey,
 } from "@/lib/sources"
+import { groupNameConflict } from "@/lib/sources-server"
 
 export const dynamic = "force-dynamic"
 
@@ -59,6 +60,7 @@ export async function GET() {
 
 /** Create a group (anyone who can write), from the picker or the groups page. */
 export async function POST(request: NextRequest) {
+  let parsed: { name: string; parentId?: string | null } | null = null
   try {
     const session = await getServerSession(authOptions)
     if (!session?.user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 })
@@ -72,6 +74,7 @@ export async function POST(request: NextRequest) {
 
     const result = createSourceGroupSchema.safeParse(await request.json().catch(() => null))
     if (!result.success) return validationErrorResponse(result.error)
+    parsed = result.data
     const { parentId, description } = result.data
     const name = cleanGroupName(result.data.name)
 
@@ -97,7 +100,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ...group, memberCount: 0, totalCount: 0 }, { status: 201 })
   } catch (error) {
     if (prismaErrorCode(error) === "P2002") {
-      return NextResponse.json({ error: "There's already a group with that name there" }, { status: 409 })
+      const error = parsed ? await groupNameConflict(parsed.parentId ?? null, parsed.name) : "There's already a group with that name there"
+      return NextResponse.json({ error }, { status: 409 })
     }
     console.error("POST /api/source-groups error:", error)
     return NextResponse.json({ error: "Failed to create the group" }, { status: 500 })

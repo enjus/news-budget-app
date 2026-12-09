@@ -32,7 +32,11 @@ export function SourceGroupPicker({ onPick, excludeIds = [], label = "Add to gro
 
   const options = pickable.filter((g) => !excludeIds.includes(g.id))
   const typed = query.trim()
-  const exactMatch = pickable.some((g) => groupNameKey(g.name) === groupNameKey(typed))
+  // Hide Create only when the text is an existing group's whole path (a
+  // top-level name, or "Politics › Oregon Legislature"). The same name under
+  // another parent is a different group, so creating it stays on offer; the
+  // dialog picks the parent and the server answers a clash with a 409.
+  const exactMatch = pickable.some((g) => groupNameKey(paths.get(g.id) ?? g.name) === groupNameKey(typed))
 
   function pick(id: string) {
     onPick(id)

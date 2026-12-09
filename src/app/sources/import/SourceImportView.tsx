@@ -67,11 +67,12 @@ export function SourceImportView() {
     setPreview(null)
     setResult(null)
     if (!file) return
-    if (file.size > SOURCE_IMPORT_MAX_BYTES) {
-      toast.error("That file is too large (2 MB at most). Split it into smaller files.")
-      return
-    }
+    const tooLarge = () => toast.error("That file is too large (1 MB at most). Split it into smaller files.")
+    if (file.size > SOURCE_IMPORT_MAX_BYTES) return tooLarge()
     const text = await file.text()
+    // The request, not the file, has to fit under the server's limit: JSON
+    // escaping adds a little, and the import also sends the chosen rows.
+    if (new Blob([JSON.stringify({ vcf: text })]).size > SOURCE_IMPORT_MAX_BYTES) return tooLarge()
     setFileName(file.name)
     setVcf(text)
     setBusy(true)

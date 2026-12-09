@@ -3,7 +3,7 @@ import type { Session } from "next-auth"
 import { prisma } from "@/lib/prisma"
 import { commentInclude, commentOrderBy } from "@/lib/comments"
 import {
-  SHARED_SOURCE_WHERE, buildSnapshot, findDuplicates, groupNameKey, groupParentKey, groupPath, groupPathNodes,
+  SHARED_SOURCE_WHERE, buildSnapshot, findDuplicates, groupNameKey, hiddenGroupIds, groupParentKey, groupPath, groupPathNodes,
   sourceNameKey, type DuplicateMatch, type GroupNode, type RevisionKind,
 } from "@/lib/sources"
 import type { SourceFields } from "@/lib/validations"
@@ -119,9 +119,11 @@ export function sourceChildData(fields: SourceFields) {
 }
 
 /**
- * New memberships must point at live groups. One the source already had may
- * stay even if its group was archived since (the edit form sends it back).
- * Returns an error message, or null when every group is fine.
+ * New memberships must point at live groups: not archived, and not under an
+ * archived group (hiddenGroupIds, the same rule the picker and the import
+ * use). One the source already had may stay even if its group was archived
+ * since (the edit form sends it back). Returns an error message, or null when
+ * every group is fine.
  */
 export async function checkMembershipGroups(
   tx: Tx,
@@ -130,12 +132,11 @@ export async function checkMembershipGroups(
 ): Promise<string | null> {
   const added = groupIds.filter((id) => !existingGroupIds.includes(id))
   if (added.length === 0) return null
-  const groups = await tx.sourceGroup.findMany({
-    where: { id: { in: added } },
-    select: { id: true, archivedAt: true },
-  })
-  if (groups.length !== added.length) return "One of those groups no longer exists"
-  if (groups.some((g) => g.archivedAt)) return "One of those groups has been archived"
+  const groups = await loadGroupNodes(tx)
+  const ids = new Set(groups.map((g) => g.id))
+  if (added.some((id) => !ids.has(id))) return "One of those groups no longer exists"
+  const hidden = hiddenGroupIds(groups)
+  if (added.some((id) => hidden.has(id))) return "One of those groups has been archived"
   return null
 }
 
@@ -222,6 +223,20 @@ export async function loadSourceDetail(id: string) {
 }
 
 export type SourceDetailPayload = NonNullable<Awaited<ReturnType<typeof loadSourceDetail>>>
+
+/**
+ * The 409 for a group name that clashes with a sibling: an archived one is
+ * hidden from the picker, so say so and where to bring it back.
+ */
+export async function groupNameConflict(parentId: string | null, name: string, excludeId?: string): Promise<string> {
+  const twin = await prisma.sourceGroup.findUnique({
+    where: { parentKey_nameKey: { parentKey: groupParentKey(parentId), nameKey: groupNameKey(name) } },
+    select: { id: true, archivedAt: true },
+  })
+  return twin?.archivedAt && twin.id !== excludeId
+    ? "There's an archived group with that name there. Restore it on the Groups page instead."
+    : "There's already a group with that name there"
+}
 
 /**
  * Find or create each level of a group path ("Politics", "Oregon

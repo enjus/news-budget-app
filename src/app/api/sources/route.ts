@@ -14,9 +14,11 @@ import {
 
 export const dynamic = "force-dynamic"
 
+// Each ends with id so "Show more" pages (skip/take) never repeat or skip
+// two sources with the same name.
 const SORTS: Record<string, Prisma.SourceOrderByWithRelationInput[]> = {
-  name: [{ name: "asc" }],
-  updated: [{ updatedAt: "desc" }, { name: "asc" }],
+  name: [{ name: "asc" }, { id: "asc" }],
+  updated: [{ updatedAt: "desc" }, { name: "asc" }, { id: "asc" }],
 }
 
 /**

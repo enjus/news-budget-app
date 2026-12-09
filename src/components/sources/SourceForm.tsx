@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { toast } from "sonner"
@@ -93,9 +93,13 @@ export function SourceForm({ source }: { source?: SourceDetail }) {
   const router = useRouter()
   const isEdit = !!source
   const { paths, byId } = useSourceGroups()
-  const initial = useMemo(() => initialState(source), [source])
-  const initialJson = useMemo(() => JSON.stringify(toBody(initial)), [initial])
-  const [state, setState] = useState<FormState>(initial)
+  // The copy the form opened with, and its version, stay fixed while it's
+  // open: a background refetch after someone else's save must neither reset
+  // what's typed here nor quietly move the version past their edit (the save
+  // then gets the 409 "Reload" message instead).
+  const [opened] = useState(() => ({ state: initialState(source), version: source?.version }))
+  const [initialJson] = useState(() => JSON.stringify(toBody(opened.state)))
+  const [state, setState] = useState<FormState>(opened.state)
   const [saving, setSaving] = useState(false)
   const [matches, setMatches] = useState<DuplicateMatch[]>([])
   const lastCheck = useRef("")
@@ -149,7 +153,7 @@ export function SourceForm({ source }: { source?: SourceDetail }) {
       const res = await fetch(apiPath(isEdit ? `/api/sources/${source.id}` : "/api/sources"), {
         method: isEdit ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(isEdit ? { ...toBody(state), version: source.version } : toBody(state)),
+        body: JSON.stringify(isEdit ? { ...toBody(state), version: opened.version } : toBody(state)),
       })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) {

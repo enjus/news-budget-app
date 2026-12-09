@@ -10,7 +10,7 @@ import {
   canArchiveSourceGroup, canDeleteSourceGroup, canWriteSources, cleanGroupName, groupNameKey,
   groupParentKey, groupPath, wouldCreateCycle,
 } from "@/lib/sources"
-import { editorNameFor, loadGroupNodes, writeRevisions } from "@/lib/sources-server"
+import { editorNameFor, groupNameConflict, loadGroupNodes, writeRevisions } from "@/lib/sources-server"
 
 export const dynamic = "force-dynamic"
 
@@ -22,6 +22,8 @@ type RouteContext = { params: Promise<{ id: string }> }
  * never touch memberships; past revisions keep the path they had.
  */
 export async function PATCH(request: NextRequest, { params }: RouteContext) {
+  // The name and parent being saved, for a clearer 409 if a sibling has the name.
+  let clash: { id: string; name: string; parentId: string | null } | null = null
   try {
     const session = await getServerSession(authOptions)
     if (!session?.user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 })
@@ -69,6 +71,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
         parentKey: groupParentKey(newParentId),
       })
     }
+    clash = { id, name: newName, parentId: newParentId }
     if (description !== undefined) data.description = description
     if (archived !== undefined) data.archivedAt = archived ? (group.archivedAt ?? new Date()) : null
 
@@ -81,7 +84,8 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
   } catch (error) {
     if (prismaErrorCode(error) === "P2025") return NextResponse.json({ error: "Group not found" }, { status: 404 })
     if (prismaErrorCode(error) === "P2002") {
-      return NextResponse.json({ error: "There's already a group with that name there" }, { status: 409 })
+      const error = clash ? await groupNameConflict(clash.parentId, clash.name, clash.id) : "There's already a group with that name there"
+      return NextResponse.json({ error }, { status: 409 })
     }
     console.error("PATCH /api/source-groups/[id] error:", error)
     return NextResponse.json({ error: "Failed to update the group" }, { status: 500 })
