@@ -201,16 +201,24 @@ function byId<T extends GroupNode>(groups: T[] | Map<string, T>): Map<string, T>
 
 /** Names from the root down to `id`: ["Politics", "Oregon Legislature", "2027 Session"]. */
 export function groupPathParts(groups: GroupNode[] | Map<string, GroupNode>, id: string): string[] {
+  return groupPathNodes(groups, id).map((g) => g.name)
+}
+
+/** Each level of a group's path, top first, ending with the group itself. */
+export function groupPathNodes(
+  groups: GroupNode[] | Map<string, GroupNode>,
+  id: string
+): { id: string; name: string }[] {
   const map = byId(groups)
-  const parts: string[] = []
+  const levels: { id: string; name: string }[] = []
   const seen = new Set<string>()
   let current = map.get(id)
   while (current && !seen.has(current.id)) {
     seen.add(current.id)
-    parts.unshift(current.name)
+    levels.unshift({ id: current.id, name: current.name })
     current = current.parentId ? map.get(current.parentId) : undefined
   }
-  return parts
+  return levels
 }
 
 /** "Politics › Oregon Legislature › 2027 Session" */

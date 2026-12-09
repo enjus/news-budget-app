@@ -3,7 +3,7 @@ import type { Session } from "next-auth"
 import { prisma } from "@/lib/prisma"
 import { commentInclude, commentOrderBy } from "@/lib/comments"
 import {
-  SHARED_SOURCE_WHERE, buildSnapshot, findDuplicates, groupNameKey, groupParentKey, groupPath,
+  SHARED_SOURCE_WHERE, buildSnapshot, findDuplicates, groupNameKey, groupParentKey, groupPath, groupPathNodes,
   sourceNameKey, type DuplicateMatch, type GroupNode, type RevisionKind,
 } from "@/lib/sources"
 import type { SourceFields } from "@/lib/validations"
@@ -185,6 +185,7 @@ export async function loadSourceDetail(id: string) {
         groupId: m.groupId,
         role: m.role,
         path: groupPath(byId, m.groupId),
+        levels: groupPathNodes(byId, m.groupId),
         archived: !!byId.get(m.groupId)?.archivedAt,
       }))
       .sort((a, b) => a.path.localeCompare(b.path)),

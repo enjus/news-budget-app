@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest"
 import {
   sourceNameKey, groupNameKey, splitPhoneExtension, normalizeSourcePhone, normalizeExtension, telHref,
-  groupPath, groupDescendantIds, wouldCreateCycle, hiddenGroupIds, buildSnapshot, diffSnapshots, findDuplicates,
+  groupPath, groupPathNodes, groupDescendantIds, wouldCreateCycle, hiddenGroupIds, buildSnapshot, diffSnapshots, findDuplicates,
   duplicateReasonText, buildSourcesCsv, SOURCES_CSV_HEADER, canSetDoNotContact, canWriteSources,
   canArchiveSourceGroup, canDeleteSourceGroup, canAdministerSources, shortDatePacific,
   type SourceSnapshot, type SnapshotInput,
@@ -98,6 +98,15 @@ describe("group tree", () => {
 
   it("builds the path from the root", () => {
     expect(groupPath(groups, "s27")).toBe("Politics › Oregon Legislature › 2027 Session")
+  })
+
+  it("gives each level's id and name, top first, for linking", () => {
+    expect(groupPathNodes(groups, "s27")).toEqual([
+      { id: "pol", name: "Politics" },
+      { id: "leg", name: "Oregon Legislature" },
+      { id: "s27", name: "2027 Session" },
+    ])
+    expect(groupPathNodes(groups, "missing")).toEqual([])
   })
 
   it("includes every descendant", () => {

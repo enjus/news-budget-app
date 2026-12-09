@@ -176,15 +176,28 @@ export function SourceDetailView({ id }: { id: string }) {
           <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Groups</h2>
           <ul className="flex flex-wrap gap-2">
             {source.groups.map((g) => (
-              <li key={g.groupId}>
-                <Link
-                  href={`/sources?group=${g.groupId}`}
-                  className="inline-block rounded-md border px-2.5 py-1 text-sm hover:bg-muted"
-                >
-                  {g.path}
-                  {g.role ? <span className="text-muted-foreground">&nbsp;· {g.role}</span> : null}
-                  {g.archived ? <span className="text-muted-foreground">&nbsp;(archived)</span> : null}
-                </Link>
+              <li key={g.groupId} className="rounded-md border px-1 py-0.5 text-sm">
+                {/* One link per level: a parent's filter includes this group's members too. */}
+                {g.levels.map((level, i) => {
+                  const last = i === g.levels.length - 1
+                  return (
+                    <span key={level.id}>
+                      {i > 0 && <span aria-hidden className="text-muted-foreground"> › </span>}
+                      <Link
+                        href={`/sources?group=${level.id}`}
+                        className={`inline-block rounded px-1.5 py-1 hover:bg-muted ${last ? "font-medium" : "text-muted-foreground hover:text-foreground"}`}
+                      >
+                        {level.name}
+                      </Link>
+                    </span>
+                  )
+                })}
+                {(g.role || g.archived) && (
+                  <span className="pr-1.5 text-muted-foreground">
+                    {g.role ? ` · ${g.role}` : ""}
+                    {g.archived ? " (archived)" : ""}
+                  </span>
+                )}
               </li>
             ))}
           </ul>
