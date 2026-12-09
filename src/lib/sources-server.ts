@@ -158,8 +158,8 @@ export async function duplicateMatches(
   return findDuplicates(candidate, existing, excludeId)
 }
 
-/** The full source page payload. Comments are included so CommentSection's
- *  onUpdate (revalidating this key) also refreshes "last contact". */
+/** The full source page payload, contact log included (CommentSection's
+ *  onUpdate revalidates this key). */
 export async function loadSourceDetail(id: string) {
   const [source, groups] = await Promise.all([
     prisma.source.findFirst({

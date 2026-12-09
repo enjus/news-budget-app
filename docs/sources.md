@@ -22,7 +22,7 @@ Settled design, not to reopen without the user:
 
 - **`Source`**: name, `nameKey` (the duplicate-match key from `sourceNameKey()`), title, pronouns, notes, the four social handles (bare handle, the roster's `normalizeHandle()` rules), `archivedAt`, the do-not-contact fields, and:
   - `updatedAt` / `updatedByName`: "info updated". This is **`@default(now())`, not `@updatedAt`**, and every write sets it explicitly. Logging a contact doesn't touch it.
-  - `lastContactAt` / `lastContactByName`: the newest contact-log entry. **It isn't displayed**: people won't log every call, so a "last contact" date would read as more complete than it is (Elliot, Dec 8). For the same reason nothing reads it: no sort and no CSV column. It is still kept up to date: it is set in the same transaction as the contact-log comment (`createComment()`'s source branch). Deleting a comment recomputes it from the newest remaining one, or null (`DELETE /api/comments/[id]`). Editing a comment changes nothing.
+  - **There is no "last contact" field**, on purpose. People won't log every call, so a date taken from the contact log would read as more complete than it is (Elliot, Dec 8). The contact log is a history to read, not a freshness signal: don't add a last-contact column, sort or CSV column.
   - `version`: an optimistic lock. Every save replaces the whole phone, email and group lists, so a stale form gets a 409 ("Someone else just edited this source") instead of silently undoing someone's edit. Do-not-contact deliberately doesn't bump it, so an open edit form survives an admin flagging the source.
 - **`SourcePhone`** (E.164 `number`, optional `extension`, `label`) and **`SourceEmail`** (lowercase, `label`). Labels are `PHONE_LABELS` / `EMAIL_LABELS` in `src/lib/sources.ts`, stored as strings and validated in Zod.
 - **`SourceGroup`**: a tree through `parentId` (`Restrict`, so a group with children can't be deleted). Sibling names are unique via `@@unique([parentKey, nameKey])`, where `parentKey` is `parentId ?? ""`. A unique index on `parentId` alone wouldn't catch two same-named top-level groups, because Postgres treats NULLs as distinct. Every rename or move recomputes both keys. Names can't contain `>`, which is the CATEGORIES path separator. A move into the group's own subtree is refused (`wouldCreateCycle()`).
@@ -39,7 +39,7 @@ Known gap: hard-deleting a group cascades its memberships without writing a revi
 ## Search, sort and duplicates
 
 - `GET /api/sources?q=&group=&archived=1&sort=&skip=` pages by `SOURCE_PAGE_SIZE` (100). Every word in `q` must match something: the name, title, notes, an email, a social handle, a phone (only when the word has 3+ digits, compared as digits), or the name of a group the source is in **or a group above that one**. So "legislature dana" finds Dana in Oregon Legislature › 2027 Session.
-- Sorts: `name` and `updated`. There's deliberately no sort by contact (see `lastContactAt` above).
+- Sorts: `name` and `updated`. There's deliberately no sort by contact (see above).
 - **Duplicates** (`findDuplicates()`) are matched by the same phone number, the same email, or the same `nameKey`. The key strips accents, punctuation, initials and honorifics, then sorts the words, so "Whitfield, Dana A." matches "Dana Whitfield". Archived matches are included and labeled. The form checks on blur (`GET /api/sources/duplicates`), and a new match turns "Add source" into "Add anyway". It warns and never blocks.
 
 ## Do-not-contact

@@ -74,9 +74,8 @@ export async function listComments(kind: Kind, parentId: string) {
 
 /**
  * POST handler shared by the comment collections. Creates the comment, then
- * fires notification emails without blocking the response. On a source (its
- * contact log) the comment also becomes the source's "last contact", in the
- * same transaction, and there's no team, so notifyAll is ignored:
+ * fires notification emails without blocking the response. A source (its
+ * contact log) has no team, so notifyAll is ignored there:
  *
  *  - mentioned People are always emailed (plain "Post" included);
  *  - the item's team is emailed only when notifyAll is true, minus anyone
@@ -167,24 +166,15 @@ export async function createComment(
 
   const authorName = session.user.name || session.user.email || "Unknown user";
 
-  const comment = await prisma.$transaction(async (tx) => {
-    const created = await tx.comment.create({
-      data: {
-        body,
-        authorId: session.user.id,
-        authorName,
-        ...parentColumn(kind, parentId),
-        mentions: { create: mentioned.map((p) => ({ personId: p.id })) },
-      },
-      include: commentInclude,
-    });
-    if (sourceParent) {
-      await tx.source.update({
-        where: { id: sourceParent.id },
-        data: { lastContactAt: created.createdAt, lastContactByName: authorName },
-      });
-    }
-    return created;
+  const comment = await prisma.comment.create({
+    data: {
+      body,
+      authorId: session.user.id,
+      authorName,
+      ...parentColumn(kind, parentId),
+      mentions: { create: mentioned.map((p) => ({ personId: p.id })) },
+    },
+    include: commentInclude,
   });
 
   // A source has no slug or budget line; its emails use `source` instead.

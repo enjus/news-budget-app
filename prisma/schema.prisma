@@ -565,15 +565,10 @@ model Source {
   createdBy         User?     @relation("sourcesCreated", fields: [createdById], references: [id], onDelete: SetNull)
   createdById       String?
   createdAt         DateTime  @default(now())
-  // "Last updated": when the record itself was last edited. Deliberately not
-  // @updatedAt (that would also move on internal writes like last contact);
-  // every save path sets it explicitly.
+  // "Last updated": when the record itself was last edited. Every save path
+  // sets it explicitly (not @updatedAt), alongside updatedByName.
   updatedAt         DateTime  @default(now())
   updatedByName     String?
-  // "Last contact": the newest comment's time and author, kept in step by
-  // comment create/delete so the list can sort on it.
-  lastContactAt     DateTime?
-  lastContactByName String?
   // Optimistic lock: every save replaces the phone/email/group lists whole.
   version           Int       @default(1)
 
@@ -585,7 +580,6 @@ model Source {
 
   @@index([nameKey])
   @@index([name])
-  @@index([lastContactAt])
   @@index([updatedAt])
   @@index([archivedAt])
 }

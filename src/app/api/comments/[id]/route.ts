@@ -98,7 +98,7 @@ export async function DELETE(_request: NextRequest, { params }: RouteContext) {
 
     const existing = await prisma.comment.findUnique({
       where: { id },
-      select: { id: true, authorId: true, sourceId: true },
+      select: { id: true, authorId: true },
     });
     if (!existing) {
       return NextResponse.json({ error: "Comment not found" }, { status: 404 });
@@ -110,25 +110,7 @@ export async function DELETE(_request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const { sourceId } = existing;
-    if (sourceId) {
-      // A source's "last contact" is its newest comment, so it falls back to
-      // the next newest (or none) in the same transaction.
-      await prisma.$transaction(async (tx) => {
-        await tx.comment.delete({ where: { id } });
-        const newest = await tx.comment.findFirst({
-          where: { sourceId },
-          orderBy: { createdAt: "desc" },
-          select: { createdAt: true, authorName: true },
-        });
-        await tx.source.update({
-          where: { id: sourceId },
-          data: { lastContactAt: newest?.createdAt ?? null, lastContactByName: newest?.authorName ?? null },
-        });
-      });
-    } else {
-      await prisma.comment.delete({ where: { id } });
-    }
+    await prisma.comment.delete({ where: { id } });
 
     return NextResponse.json({ success: true });
   } catch (error: unknown) {
