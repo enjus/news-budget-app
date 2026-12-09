@@ -172,7 +172,7 @@ export function phoneDisplay(number: string, extension?: string | null): string 
 // ─── Dates ───────────────────────────────────────────────────────────────────
 
 /** "Mar 4", or "Mar 4, 2025" outside the current year, in Pacific time. For
- *  "Info updated" and "Last contact" (genuine instants, not pub times). */
+ *  "Info updated" (a genuine instant, not a pub time). */
 export function shortDatePacific(date: Date | string, today = todayString()): string {
   const d = typeof date === "string" ? new Date(date) : date
   const sameYear = pacificDateString(d).slice(0, 4) === today.slice(0, 4)
@@ -517,8 +517,6 @@ export interface SourceCsvRow {
   archivedAt: Date | null
   updatedAt: Date
   updatedByName: string | null
-  lastContactAt: Date | null
-  lastContactByName: string | null
   phones: { label: string; number: string; extension: string | null }[]
   emails: { label: string; email: string }[]
   groups: { path: string; role: string | null }[]
@@ -528,7 +526,7 @@ export const SOURCES_CSV_HEADER = [
   "Name", "Title", "Pronouns", "Phones", "Emails", "Groups",
   "X", "Bluesky", "LinkedIn", "Instagram", "Notes",
   "Do not contact", "Do not contact reason", "Archived",
-  "Last contact", "Last contact by", "Last updated", "Last updated by",
+  "Last updated", "Last updated by",
 ]
 
 function csvDate(d: Date | null): string {
@@ -555,8 +553,6 @@ export function buildSourcesCsv(sources: SourceCsvRow[]): string[][] {
         s.doNotContact ? "Yes" : "",
         s.doNotContact ? s.doNotContactReason ?? "" : "",
         s.archivedAt ? csvDate(s.archivedAt) : "",
-        csvDate(s.lastContactAt),
-        s.lastContactByName ?? "",
         csvDate(s.updatedAt),
         s.updatedByName ?? "",
       ].map(safeCsvText)

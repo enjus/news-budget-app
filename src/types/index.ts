@@ -278,8 +278,6 @@ export interface SourceListItem {
   archivedAt: string | null;
   updatedAt: string;
   updatedByName: string | null;
-  lastContactAt: string | null;
-  lastContactByName: string | null;
   groups: SourceMembershipView[];
 }
 

@@ -16,9 +16,6 @@ export const dynamic = "force-dynamic"
 
 const SORTS: Record<string, Prisma.SourceOrderByWithRelationInput[]> = {
   name: [{ name: "asc" }],
-  contact: [{ lastContactAt: { sort: "desc", nulls: "last" } }, { name: "asc" }],
-  // Oldest contact first: who's going stale. Never contacted comes first.
-  stale: [{ lastContactAt: { sort: "asc", nulls: "first" } }, { name: "asc" }],
   updated: [{ updatedAt: "desc" }, { name: "asc" }],
 }
 
@@ -54,7 +51,7 @@ function wordFilter(word: string, groups: GroupNode[]): Prisma.SourceWhereInput 
 }
 
 /**
- * GET /api/sources?q=&group=&archived=1&sort=name|contact|stale|updated&skip=
+ * GET /api/sources?q=&group=&archived=1&sort=name|updated&skip=
  * Every word in q must match something. A group includes everything below it.
  */
 export async function GET(request: NextRequest) {
@@ -94,8 +91,6 @@ export async function GET(request: NextRequest) {
         archivedAt: true,
         updatedAt: true,
         updatedByName: true,
-        lastContactAt: true,
-        lastContactByName: true,
         memberships: { select: { groupId: true, role: true } },
       },
     })

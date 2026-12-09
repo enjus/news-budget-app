@@ -16,8 +16,6 @@ import { canAdministerSources, canWriteSources } from "@/lib/sources"
 
 const SORT_OPTIONS = [
   { value: "name", label: "Name" },
-  { value: "contact", label: "Recent contact" },
-  { value: "stale", label: "Oldest contact" },
   { value: "updated", label: "Recently updated" },
 ]
 

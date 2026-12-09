@@ -248,8 +248,6 @@ describe("buildSourcesCsv", () => {
         archivedAt: null,
         updatedAt: new Date("2026-12-01T20:00:00Z"),
         updatedByName: "Sam",
-        lastContactAt: null,
-        lastContactByName: null,
         phones: [
           { label: "CELL", number: "+15035550100", extension: null },
           { label: "OFFICE", number: "+15035550111", extension: "4" },
@@ -264,7 +262,7 @@ describe("buildSourcesCsv", () => {
     expect(rows[1][5]).toBe("Politics › City Council (District 3)")
     expect(rows[1][11]).toBe("Yes")
     expect(rows[1][12]).toBe("Ask Maria")
-    expect(rows[1][16]).toBe("2026-12-01")
+    expect(rows[1][14]).toBe("2026-12-01")
   })
 })
 
