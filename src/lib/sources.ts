@@ -71,7 +71,8 @@ export const EMAIL_LABEL_NAMES: Record<EmailLabel, string> = {
   OTHER: "Other",
 }
 
-export const REVISION_KINDS = ["CREATE", "EDIT", "IMPORT", "ARCHIVE", "RESTORE", "DO_NOT_CONTACT"] as const
+/** GROUP_DELETE: an admin deleted a group the source was in, which removed the membership. */
+export const REVISION_KINDS = ["CREATE", "EDIT", "IMPORT", "ARCHIVE", "RESTORE", "DO_NOT_CONTACT", "GROUP_DELETE"] as const
 export type RevisionKind = (typeof REVISION_KINDS)[number]
 
 export const SOURCE_PAGE_SIZE = 100
@@ -285,6 +286,45 @@ export function planGroupPaths(paths: string[][], existing: GroupNode[]): string
     }
   }
   return created
+}
+
+/**
+ * An import's group paths, minus any that run into an archived group at a
+ * level that already exists. The form can't add a source to an archived
+ * group, and a group created under one would be hidden from the picker, so
+ * the import skips those memberships and says so in a row warning.
+ */
+export function dropArchivedGroupPaths(
+  paths: string[][],
+  existing: (GroupNode & { archivedAt: Date | string | null })[]
+): { kept: string[][]; warnings: string[] } {
+  const nodes = new Map(existing.map((g) => [`${groupParentKey(g.parentId)}\u0000${groupNameKey(g.name)}`, g]))
+  const kept: string[][] = []
+  const warnings: string[] = []
+  for (const path of paths) {
+    let parentKey = ""
+    let archivedLevel = -1 // the level that's archived, if any
+    for (let level = 0; level < path.length; level++) {
+      const node = nodes.get(`${parentKey}\u0000${groupNameKey(path[level])}`)
+      if (!node) break // this level and everything below it would be new
+      if (node.archivedAt) {
+        archivedLevel = level
+        break
+      }
+      parentKey = node.id
+    }
+    if (archivedLevel < 0) {
+      kept.push(path)
+      continue
+    }
+    const label = path.join(GROUP_PATH_SEPARATOR)
+    warnings.push(
+      archivedLevel === path.length - 1
+        ? `Skipped group “${label}”: it's archived`
+        : `Skipped group “${label}”: “${path.slice(0, archivedLevel + 1).join(GROUP_PATH_SEPARATOR)}” is archived`
+    )
+  }
+  return { kept, warnings }
 }
 
 /**

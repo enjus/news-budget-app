@@ -13,6 +13,7 @@ const KIND_LABELS: Record<string, string> = {
   ARCHIVE: "Archived",
   RESTORE: "Restored",
   DO_NOT_CONTACT: "Changed do-not-contact",
+  GROUP_DELETE: "Deleted a group this source was in",
 }
 
 function Change({ change }: { change: SourceRevisionView["changes"][number] }) {
@@ -81,7 +82,10 @@ export function SourceHistory({ sourceId }: { sourceId: string }) {
                     ))}
                   </ul>
                 )}
-                {r.note && <p className="text-sm text-muted-foreground">Reason: {r.note}</p>}
+                {/* A group delete's note repeats its one change ("Group: removed …"). */}
+                {r.note && r.kind === "DO_NOT_CONTACT" && (
+                  <p className="text-sm text-muted-foreground">Reason: {r.note}</p>
+                )}
                 {r.kind === "EDIT" && r.changes.length === 0 && (
                   <p className="text-sm text-muted-foreground">Saved with no changes.</p>
                 )}

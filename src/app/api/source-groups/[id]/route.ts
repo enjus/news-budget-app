@@ -8,9 +8,9 @@ import {
 import { updateSourceGroupSchema } from "@/lib/validations"
 import {
   canArchiveSourceGroup, canDeleteSourceGroup, canWriteSources, cleanGroupName, groupNameKey,
-  groupParentKey, wouldCreateCycle,
+  groupParentKey, groupPath, wouldCreateCycle,
 } from "@/lib/sources"
-import { loadGroupNodes } from "@/lib/sources-server"
+import { editorNameFor, loadGroupNodes, writeRevisions } from "@/lib/sources-server"
 
 export const dynamic = "force-dynamic"
 
@@ -90,7 +90,9 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
 
 /**
  * Hard delete (Admin and Leadership). Refused while the group has child
- * groups. Its memberships go with it; sources' past revisions keep the path.
+ * groups. Its memberships go with it, so each member source gets a
+ * GROUP_DELETE revision (noting the group's path) and a version bump, in the
+ * same transaction; their past revisions keep the path too.
  */
 export async function DELETE(_request: NextRequest, { params }: RouteContext) {
   try {
@@ -110,10 +112,29 @@ export async function DELETE(_request: NextRequest, { params }: RouteContext) {
         { status: 409 }
       )
     }
-    await prisma.sourceGroup.delete({ where: { id } })
+    await prisma.$transaction(
+      async (tx) => {
+        const groups = await loadGroupNodes(tx)
+        if (!groups.some((g) => g.id === id)) throw new GroupNotFound()
+        const path = groupPath(groups, id)
+        const members = await tx.sourceGroupMember.findMany({ where: { groupId: id }, select: { sourceId: true } })
+        const sourceIds = members.map((m) => m.sourceId)
+        await tx.sourceGroup.delete({ where: { id } })
+        if (sourceIds.length > 0) {
+          await tx.source.updateMany({
+            where: { id: { in: sourceIds } },
+            data: { updatedAt: new Date(), updatedByName: editorNameFor(session), version: { increment: 1 } },
+          })
+          await writeRevisions(tx, sourceIds, "GROUP_DELETE", session, `Deleted the group “${path}”`)
+        }
+      },
+      { timeout: 30_000 }
+    )
     return new NextResponse(null, { status: 204 })
   } catch (error) {
-    if (prismaErrorCode(error) === "P2025") return NextResponse.json({ error: "Group not found" }, { status: 404 })
+    if (error instanceof GroupNotFound || prismaErrorCode(error) === "P2025") {
+      return NextResponse.json({ error: "Group not found" }, { status: 404 })
+    }
     // A child added between the count and the delete trips the Restrict FK.
     if (prismaErrorCode(error) === "P2003") {
       return NextResponse.json(
@@ -125,3 +146,5 @@ export async function DELETE(_request: NextRequest, { params }: RouteContext) {
     return NextResponse.json({ error: "Failed to delete the group" }, { status: 500 })
   }
 }
+
+class GroupNotFound extends Error {}

@@ -194,7 +194,6 @@ export function SourceForm({ source }: { source?: SourceDetail }) {
               id="source-title"
               value={state.title}
               onChange={(e) => set("title", e.target.value)}
-              placeholder="Communications director"
               maxLength={200}
             />
           </div>
@@ -379,8 +378,7 @@ export function SourceForm({ source }: { source?: SourceDetail }) {
       <section className="space-y-1.5">
         <Label htmlFor="source-notes">Notes</Label>
         <p className="text-xs text-muted-foreground">
-          Standing notes about reaching this person (&ldquo;prefers text, never before 9 a.m.&rdquo;). Log each
-          contact in the contact log instead.
+          Standing notes about reaching this person (&ldquo;prefers text, never before 9 a.m.&rdquo;).
         </p>
         <textarea
           id="source-notes"

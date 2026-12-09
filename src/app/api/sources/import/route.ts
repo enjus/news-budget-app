@@ -5,7 +5,7 @@ import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { checkWriteLimit, requireJSON, validationErrorResponse } from "@/lib/api-helpers"
 import { SOURCE_IMPORT_MAX_CONTACTS, sourceImportCommitSchema } from "@/lib/validations"
-import { buildSnapshot, canAdministerSources, sourceNameKey } from "@/lib/sources"
+import { buildSnapshot, canAdministerSources, dropArchivedGroupPaths, sourceNameKey } from "@/lib/sources"
 import { editorNameFor, ensureGroupPath, loadGroupNodes } from "@/lib/sources-server"
 import { parseSourceVCards, type ImportedSource } from "@/lib/vcard"
 
@@ -38,14 +38,17 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Too many contacts in one file" }, { status: 400 })
     }
     const include = new Set(result.data.include)
-    const rows = parsed.filter((r) => include.has(r.index) && !r.error)
+    const groupsBefore = await loadGroupNodes(prisma)
+    // Memberships in archived groups are skipped, as the preview warned.
+    const rows = parsed
+      .filter((r) => include.has(r.index) && !r.error)
+      .map((r) => ({ ...r, groupPaths: dropArchivedGroupPaths(r.groupPaths, groupsBefore).kept }))
     if (rows.length === 0) return NextResponse.json({ error: "Nothing selected to import" }, { status: 400 })
 
     // Group paths first: "Politics>Oregon Legislature" → the deepest group's id.
     const pathKey = (path: string[]) => path.map((p) => p.toLowerCase()).join(">")
     const pathIds = new Map<string, string>()
     const uniquePaths = new Map(rows.flatMap((r) => r.groupPaths).map((p) => [pathKey(p), p]))
-    const groupsBefore = await prisma.sourceGroup.count()
     await prisma.$transaction(
       async (tx) => {
         for (const [key, path] of uniquePaths) {
@@ -103,7 +106,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    return NextResponse.json({ created, failed, groupsCreated: groups.length - groupsBefore })
+    return NextResponse.json({ created, failed, groupsCreated: groups.length - groupsBefore.length })
   } catch (error) {
     console.error("POST /api/sources/import error:", error)
     return NextResponse.json({ error: "Import failed" }, { status: 500 })

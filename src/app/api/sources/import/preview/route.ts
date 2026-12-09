@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma"
 import { checkWriteLimit, requireJSON, validationErrorResponse } from "@/lib/api-helpers"
 import { SOURCE_IMPORT_MAX_CONTACTS, sourceImportPreviewSchema } from "@/lib/validations"
 import {
-  GROUP_PATH_SEPARATOR, canAdministerSources, findDuplicates, planGroupPaths, sourceNameKey,
+  GROUP_PATH_SEPARATOR, canAdministerSources, dropArchivedGroupPaths, findDuplicates, planGroupPaths, sourceNameKey,
 } from "@/lib/sources"
 import { duplicateCandidates, loadGroupNodes } from "@/lib/sources-server"
 import { parseSourceVCards } from "@/lib/vcard"
@@ -30,19 +30,19 @@ export async function POST(request: NextRequest) {
     const result = sourceImportPreviewSchema.safeParse(await request.json().catch(() => null))
     if (!result.success) return validationErrorResponse(result.error)
 
-    const parsed = parseSourceVCards(result.data.vcf)
-    if (parsed.length === 0) {
+    const fromFile = parseSourceVCards(result.data.vcf)
+    if (fromFile.length === 0) {
       return NextResponse.json({ error: "No contacts found. Is it a .vcf file?" }, { status: 400 })
     }
-    if (parsed.length > SOURCE_IMPORT_MAX_CONTACTS) {
+    if (fromFile.length > SOURCE_IMPORT_MAX_CONTACTS) {
       return NextResponse.json(
-        { error: `That file has ${parsed.length} contacts; split it into files of ${SOURCE_IMPORT_MAX_CONTACTS} or fewer.` },
+        { error: `That file has ${fromFile.length} contacts; split it into files of ${SOURCE_IMPORT_MAX_CONTACTS} or fewer.` },
         { status: 400 }
       )
     }
 
-    const live = parsed.filter((r) => !r.error)
-    const candidateOf = (r: (typeof parsed)[number]) => ({
+    const live = fromFile.filter((r) => !r.error)
+    const candidateOf = (r: (typeof fromFile)[number]) => ({
       name: r.name,
       phones: r.phones.map((p) => p.number),
       emails: r.emails.map((e) => e.email),
@@ -51,6 +51,12 @@ export async function POST(request: NextRequest) {
       loadGroupNodes(prisma),
       duplicateCandidates(live.map(candidateOf)),
     ])
+    // The commit route drops the same paths, so the preview shows what will happen.
+    const parsed = fromFile.map((row) => {
+      if (row.error) return row
+      const { kept, warnings } = dropArchivedGroupPaths(row.groupPaths, groups)
+      return { ...row, groupPaths: kept, warnings: [...row.warnings, ...warnings] }
+    })
 
     // The file against itself: index earlier rows by name key, phone and email.
     const seen = new Map<string, number[]>()
@@ -76,7 +82,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       rows,
       newGroups: planGroupPaths(
-        live.flatMap((r) => r.groupPaths),
+        parsed.filter((r) => !r.error).flatMap((r) => r.groupPaths),
         groups
       ),
     })

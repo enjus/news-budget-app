@@ -65,6 +65,35 @@ export async function writeRevision(
   })
 }
 
+/**
+ * writeRevision() for many sources at once (a group delete touching all its
+ * members): one read, one insert. Call it after the write, in its transaction.
+ */
+export async function writeRevisions(
+  tx: Prisma.TransactionClient,
+  sourceIds: string[],
+  kind: RevisionKind,
+  session: Session,
+  note?: string | null
+) {
+  if (sourceIds.length === 0) return
+  const [sources, groups] = await Promise.all([
+    tx.source.findMany({ where: { id: { in: sourceIds } }, select: { id: true, ...snapshotSelect } }),
+    loadGroupNodes(tx),
+  ])
+  const editorName = editorNameFor(session)
+  await tx.sourceRevision.createMany({
+    data: sources.map(({ id, ...source }) => ({
+      sourceId: id,
+      kind,
+      snapshot: buildSnapshot(source, groups) as unknown as Prisma.InputJsonValue,
+      editedById: session.user.id,
+      editorName,
+      note: note ?? null,
+    })),
+  })
+}
+
 /** Scalar columns from a validated form, with handles left unsent saved as null. */
 export function sourceScalarData(fields: SourceFields) {
   return {

@@ -5,6 +5,7 @@ import Link from "next/link"
 import { toast } from "sonner"
 import { ChevronLeft, TriangleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { VCardFormatHelp } from "@/components/sources/VCardFormatHelp"
 import { apiPath } from "@/lib/api-path"
 import {
   EMAIL_LABEL_NAMES, PHONE_LABEL_NAMES, duplicateReasonText, phoneDisplay, type DuplicateMatch,
@@ -114,8 +115,9 @@ export function SourceImportView() {
       <h1 className="text-2xl font-bold tracking-tight">Import sources</h1>
       <p className="text-sm text-muted-foreground">
         Choose a vCard file (.vcf) with one or more contacts. Nothing is saved until you review the list and
-        import. <code>ORG</code> and <code>CATEGORIES</code> become groups; see docs/sources.md for the format.
+        import. <code>ORG</code> and <code>CATEGORIES</code> become groups.
       </p>
+      <VCardFormatHelp />
 
       <input
         type="file"

@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest"
 import {
   unfoldLines, unescapeText, splitEscaped, parseLine, parseVCards, parseSourceVCards, phoneLabelFor, emailLabelFor,
 } from "@/lib/vcard"
-import { planGroupPaths } from "@/lib/sources"
+import { dropArchivedGroupPaths, planGroupPaths } from "@/lib/sources"
 
 describe("lines and escapes", () => {
   it("unfolds continuation lines in any line ending", () => {
@@ -185,5 +185,28 @@ describe("planGroupPaths", () => {
       "City of Portland",
       "City of Portland › PBOT",
     ])
+  })
+})
+
+describe("dropArchivedGroupPaths", () => {
+  const existing = [
+    { id: "pol", name: "Politics", parentId: null, archivedAt: null },
+    { id: "s25", name: "2025 Session", parentId: "pol", archivedAt: new Date() },
+    { id: "s27", name: "2027 Session", parentId: "pol", archivedAt: null },
+  ]
+
+  it("skips paths that reach an archived group, at the end or partway", () => {
+    expect(
+      dropArchivedGroupPaths(
+        [["Politics", "2027 Session"], ["politics", "2025 session"], ["Politics", "2025 Session", "Ways and Means"], ["Media"]],
+        existing
+      )
+    ).toEqual({
+      kept: [["Politics", "2027 Session"], ["Media"]],
+      warnings: [
+        "Skipped group “politics › 2025 session”: it's archived",
+        "Skipped group “Politics › 2025 Session › Ways and Means”: “Politics › 2025 Session” is archived",
+      ],
+    })
   })
 })

@@ -27,14 +27,14 @@ Settled design, not to reopen without the user:
 - **`SourcePhone`** (E.164 `number`, optional `extension`, `label`) and **`SourceEmail`** (lowercase, `label`). Labels are `PHONE_LABELS` / `EMAIL_LABELS` in `src/lib/sources.ts`, stored as strings and validated in Zod.
 - **`SourceGroup`**: a tree through `parentId` (`Restrict`, so a group with children can't be deleted). Sibling names are unique via `@@unique([parentKey, nameKey])`, where `parentKey` is `parentId ?? ""`. A unique index on `parentId` alone wouldn't catch two same-named top-level groups, because Postgres treats NULLs as distinct. Every rename or move recomputes both keys. Names can't contain `>`, which is the CATEGORIES path separator. A move into the group's own subtree is refused (`wouldCreateCycle()`).
 - **`SourceGroupMember`**: source ↔ group with an optional `role` ("Spokesperson"). A source can be in many groups, and a group's list and filter include its descendants' members (`groupDescendantIds()`).
-- **`SourceRevision`**: `kind` (CREATE | EDIT | IMPORT | ARCHIVE | RESTORE | DO_NOT_CONTACT), the editor, an optional `note` (the reason a do-not-contact flag was cleared), and a `snapshot` (`Json`, typed as `SourceSnapshot`) of the source **after** the write. Group memberships are snapshotted with their path as it was then, so a later rename or delete doesn't rewrite history. `GET /api/sources/[id]/history` diffs each snapshot against the one before it (`diffSnapshots()`).
+- **`SourceRevision`**: `kind` (CREATE | EDIT | IMPORT | ARCHIVE | RESTORE | DO_NOT_CONTACT | GROUP_DELETE), the editor, an optional `note` (the reason a do-not-contact flag was cleared, or the deleted group's path), and a `snapshot` (`Json`, typed as `SourceSnapshot`) of the source **after** the write. Group memberships are snapshotted with their path as it was then, so a later rename or delete doesn't rewrite history. `GET /api/sources/[id]/history` diffs each snapshot against the one before it (`diffSnapshots()`).
 - **`Comment.sourceId`**: the contact log reuses `Comment`. A comment has exactly one of `storyId`, `videoId` or `sourceId`, enforced by the API.
 
 ### The revision invariant
 
-**Every write to a source, its phones, emails or memberships writes a `SourceRevision` in the same transaction** (`writeRevision()` in `src/lib/sources-server.ts`). The write paths are `POST /api/sources`, `PATCH /api/sources/[id]` (the form, or `{archived, version}`), `PUT /api/sources/[id]/do-not-contact`, and the import. The groups page never edits memberships. A new write path must write a revision too, or History will show a gap.
+**Every write to a source, its phones, emails or memberships writes a `SourceRevision` in the same transaction** (`writeRevision()` in `src/lib/sources-server.ts`). The write paths are `POST /api/sources`, `PATCH /api/sources/[id]` (the form, or `{archived, version}`), `PUT /api/sources/[id]/do-not-contact`, the import, and `DELETE /api/source-groups/[id]` (below). The groups page never edits memberships. A new write path must write a revision too, or History will show a gap.
 
-Known gap: hard-deleting a group cascades its memberships without writing a revision on each affected source. Their next revision will show the group as removed.
+Hard-deleting a group cascades its memberships, so the delete also gives every member source a `GROUP_DELETE` revision (via `writeRevisions()`, one read and one insert for all of them) and bumps its `version` and "info updated", in the same transaction. An edit form open on one of those sources then gets the 409 reload message rather than a confusing "group no longer exists".
 
 ## Search, sort and duplicates
 
@@ -56,7 +56,7 @@ An admin picks a `.vcf` file (2 MB, 2,000 contacts at most). It is read in the b
 
 ### Format spec
 
-Use this spec when preparing a file, by hand or with an AI tool, to import. vCard 3.0 and 4.0 are both accepted. Each contact is a `BEGIN:VCARD` … `END:VCARD` block. Long lines may be folded: a line break followed by **one** space or tab is removed, so put the space you want *before* the fold. Escape `,` `;` and `\` in text as `\,` `\;` `\\`, and write a line break as `\n`. Apple's `item1.` grouping and `X-ABLabel` custom labels are understood. Quoted-printable values (vCard 2.1) are skipped with a warning.
+Use this spec when preparing a file, by hand or with an AI tool, to import. A shorter version is on the import page itself (`VCardFormatHelp`); keep the two in step with `src/lib/vcard.ts`. vCard 3.0 and 4.0 are both accepted. Each contact is a `BEGIN:VCARD` … `END:VCARD` block. Long lines may be folded: a line break followed by **one** space or tab is removed, so put the space you want *before* the fold. Escape `,` `;` and `\` in text as `\,` `\;` `\\`, and write a line break as `\n`. Apple's `item1.` grouping and `X-ABLabel` custom labels are understood. Quoted-printable values (vCard 2.1) are skipped with a warning.
 
 | Property | Becomes | Notes |
 |---|---|---|
@@ -71,7 +71,7 @@ Use this spec when preparing a file, by hand or with an AI tool, to import. vCar
 | `ORG` | **One** nested group path | `ORG:City of Portland;Bureau of Transportation` gives City of Portland › Bureau of Transportation. |
 | `CATEGORIES` | One group path **per item** | Items are comma-separated, and `>` nests: `CATEGORIES:Politics > Oregon Legislature > 2027 Session,Transportation`. |
 
-Group paths are matched to existing groups level by level, ignoring case and extra spaces, and missing levels are created. The same path from `ORG` and `CATEGORIES` counts once, and a contact keeps at most 50 groups. An existing archived group is reused, not recreated, so an import can add members to it.
+Group paths are matched to existing groups level by level, ignoring case and extra spaces, and missing levels are created. The same path from `ORG` and `CATEGORIES` counts once, and a contact keeps at most 50 groups. A path that runs into an archived group, at the end or partway, is skipped with a row warning (`dropArchivedGroupPaths()`, applied by both the preview and the commit), since the form can't add a source to an archived group either.
 
 `TYPE` → label (case-insensitive, `X-` prefixes accepted, checked in this order):
 - Phone: `fax` → Fax; `cell`/`mobile`/`iphone` → Cell; `media`/`pio`/`press` → Media; `main` → Main; `work`/`voice`/`office` → Office; anything else → Other.
