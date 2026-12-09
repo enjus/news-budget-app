@@ -5,7 +5,9 @@ import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { checkReadLimit, checkWriteLimit, requireJSON, validationErrorResponse } from "@/lib/api-helpers"
 import { createSourceSchema } from "@/lib/validations"
-import { SHARED_SOURCE_WHERE, SOURCE_PAGE_SIZE, canWriteSources, groupDescendantIds, groupPath } from "@/lib/sources"
+import {
+  SHARED_SOURCE_WHERE, SOURCE_PAGE_SIZE, canWriteSources, groupDescendantIds, groupPath, type GroupNode,
+} from "@/lib/sources"
 import {
   checkMembershipGroups, editorNameFor, loadGroupNodes, sourceChildData, sourceScalarData, writeRevision,
 } from "@/lib/sources-server"
@@ -20,18 +22,28 @@ const SORTS: Record<string, Prisma.SourceOrderByWithRelationInput[]> = {
   updated: [{ updatedAt: "desc" }, { name: "asc" }],
 }
 
-/** One search word's match: any text field, email, group name, handle or phone digits. */
-function wordFilter(word: string): Prisma.SourceWhereInput {
+/**
+ * One search word's match: any text field, email, handle, phone digits, or
+ * membership in a group whose name matches, or in any group below one (so
+ * "legislature" finds the 2027 Session's members).
+ */
+function wordFilter(word: string, groups: GroupNode[]): Prisma.SourceWhereInput {
   const text = { contains: word, mode: "insensitive" as const }
   const handle = { contains: word.replace(/^@/, ""), mode: "insensitive" as const }
   const digits = word.replace(/\D/g, "")
+  const lower = word.toLowerCase()
+  const groupIds = [
+    ...new Set(
+      groups.filter((g) => g.name.toLowerCase().includes(lower)).flatMap((g) => groupDescendantIds(groups, g.id))
+    ),
+  ]
   return {
     OR: [
       { name: text },
       { title: text },
       { notes: text },
       { emails: { some: { email: { contains: word.toLowerCase() } } } },
-      { memberships: { some: { group: { name: text } } } },
+      ...(groupIds.length ? [{ memberships: { some: { groupId: { in: groupIds } } } }] : []),
       { xHandle: handle },
       { blueskyHandle: handle },
       { linkedinSlug: handle },
@@ -64,7 +76,7 @@ export async function GET(request: NextRequest) {
       ...SHARED_SOURCE_WHERE,
       ...(showArchived ? {} : { archivedAt: null }),
       AND: [
-        ...words.map(wordFilter),
+        ...words.map((w) => wordFilter(w, groups)),
         ...(groupId ? [{ memberships: { some: { groupId: { in: groupDescendantIds(groups, groupId) } } } }] : []),
       ],
     }

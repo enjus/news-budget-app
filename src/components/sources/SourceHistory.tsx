@@ -73,7 +73,8 @@ export function SourceHistory({ sourceId }: { sourceId: string }) {
                     {KIND_LABELS[r.kind]?.toLowerCase() ?? r.kind} · {formatTimestampPacific(r.createdAt)}
                   </span>
                 </p>
-                {r.changes.length > 0 && (
+                {/* An archive or restore entry already says so; its one "Archived" change would repeat it. */}
+                {r.changes.length > 0 && r.kind !== "ARCHIVE" && r.kind !== "RESTORE" && (
                   <ul className="space-y-0.5">
                     {r.changes.map((c, i) => (
                       <Change key={i} change={c} />

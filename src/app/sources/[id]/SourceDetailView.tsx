@@ -179,7 +179,7 @@ export function SourceDetailView({ id }: { id: string }) {
               <li key={g.groupId}>
                 <Link
                   href={`/sources?group=${g.groupId}`}
-                  className="inline-flex rounded-md border px-2.5 py-1 text-sm hover:bg-muted"
+                  className="inline-block rounded-md border px-2.5 py-1 text-sm hover:bg-muted"
                 >
                   {g.path}
                   {g.role ? <span className="text-muted-foreground">&nbsp;· {g.role}</span> : null}
