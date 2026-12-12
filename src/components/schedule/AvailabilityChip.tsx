@@ -66,7 +66,8 @@ export function resolvedSegmentClasses(segment: ResolvedSegment): string {
 
 interface AvailabilityChipProps {
   day: ResolvedDayLike
-  /** Small flag for an entry that falls inside an active PTO blackout
+  /** Small flag for an entry that falls inside a PTO-restricted period
+   *  (CalendarMarker kind BLACKOUT)
    *  (issue #19 §3: "a flag on the chip... a manager scanning the week sees
    *  the exceptions after the fact"). Only meaningful for explicit entries. */
   inBlackout?: boolean
@@ -134,7 +135,7 @@ export function AvailabilityChip({ day, inBlackout, note, amNote, pmNote, shiftR
           {pmNote && <span className="ml-0.5 shrink-0 text-sky-600 dark:text-sky-400">●</span>}
         </div>
         {inBlackout && (
-          <span className="px-1 shrink-0 text-amber-600 dark:text-amber-400" title="Falls inside the PTO blackout">
+          <span className="px-1 shrink-0 text-amber-600 dark:text-amber-400" title="Falls in a PTO-restricted period">
             ●
           </span>
         )}
@@ -156,7 +157,7 @@ export function AvailabilityChip({ day, inBlackout, note, amNote, pmNote, shiftR
         </span>
       )}
       {inBlackout && (
-        <span className="ml-0.5 shrink-0 text-amber-600 dark:text-amber-400" title="Falls inside the PTO blackout">
+        <span className="ml-0.5 shrink-0 text-amber-600 dark:text-amber-400" title="Falls in a PTO-restricted period">
           ●
         </span>
       )}

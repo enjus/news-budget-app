@@ -139,7 +139,7 @@ model WorkSchedule {
   @@index([personId])
 }
 
-// Org-wide labeled date ranges: company holidays, the annual PTO blackout,
+// Org-wide labeled date ranges: company holidays, the annual PTO-restricted period (kind BLACKOUT, shown as "PTO restricted"),
 // and plain informational notes. Only HOLIDAY (observed:true) feeds
 // resolveDay() today — BLACKOUT/NOTE are schema-complete for later phases.
 model CalendarMarker {

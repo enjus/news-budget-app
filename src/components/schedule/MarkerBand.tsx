@@ -1,12 +1,12 @@
 "use client"
 
-// Holiday/blackout/note bands across a displayed week — the primary way the
-// PTO blackout does its job (issue #19 §3: visible before anyone opens an
+// Holiday/PTO-restricted/note bands across a displayed week — the primary way the
+// PTO-restricted period does its job (issue #19 §3: visible before anyone opens an
 // entry form). Layout math (resolveMarkerBands/bandSpan) lives in
 // src/lib/schedule.ts, pure and unit-tested, so the "full week" edge case
 // can't silently regress; this component only renders the result.
 
-import { Ban, CalendarDays, CalendarOff, StickyNote, type LucideIcon } from "lucide-react"
+import { CalendarDays, CalendarOff, StickyNote, TriangleAlert, type LucideIcon } from "lucide-react"
 import { resolveMarkerBands } from "@/lib/schedule"
 import { dateOnly, toDateString } from "@/lib/utils"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -37,8 +37,10 @@ interface KindStyle {
 // Each kind gets an icon and a distinct treatment, so a band can't be
 // mistaken for a day-cell chip: only an observed holiday (a real day off)
 // is a solid fill in the same violet as its "off" chip; an unobserved
-// holiday is an outline, a blackout a dashed amber border (amber matching
-// AvailabilityChip's "inside the PTO blackout" dot).
+// holiday is an outline, a PTO-restricted period (kind BLACKOUT) a dashed
+// amber border with a warning icon — time off is still possible then, just
+// subject to extra scrutiny (amber matching AvailabilityChip's
+// "PTO-restricted period" dot).
 function kindStyle(marker: CalendarMarker): KindStyle {
   if (marker.kind === "HOLIDAY" && marker.observed) {
     return {
@@ -56,8 +58,8 @@ function kindStyle(marker: CalendarMarker): KindStyle {
   }
   if (marker.kind === "BLACKOUT") {
     return {
-      name: "PTO blackout",
-      icon: Ban,
+      name: "PTO restricted",
+      icon: TriangleAlert,
       classes:
         "border border-dashed border-amber-500 bg-amber-50 text-amber-900 dark:border-amber-600 dark:bg-amber-950/30 dark:text-amber-200",
     }
