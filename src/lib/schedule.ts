@@ -35,6 +35,33 @@ export function clampToScheduleStart(dateStr: string): string {
   return isBeforeScheduleStart(dateStr) ? SCHEDULE_START_DATE : dateStr
 }
 
+/** Longest window GET /api/schedule/shifts serves in one request: a
+ *  ~6-month rotation season (§6) plus buffer. /schedule/shifts' "Load more"
+ *  pages past it rather than widening one window. */
+export const SHIFT_RANGE_MAX_DAYS = 400
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+/** Why [start, end] can't be fetched as one shifts window, or null when it
+ *  can — the same rules GET /api/schedule/shifts applies, checked in the
+ *  browser too so /schedule/shifts can say what's wrong instead of showing
+ *  an empty list. `start` is clamped to the cutover first, as the route does. */
+export function shiftRangeError(start: string, end: string): string | null {
+  if (!ISO_DATE_RE.test(start)) return "Enter a start date."
+  if (!ISO_DATE_RE.test(end)) return "Enter an end date."
+  if (end < start) return "End must be on or after Start."
+  const from = clampToScheduleStart(start)
+  if (end < from) return null
+  const days = Math.round((dateOnly(end).getTime() - dateOnly(from).getTime()) / 86_400_000) + 1
+  if (days > SHIFT_RANGE_MAX_DAYS) return `Pick a range of ${SHIFT_RANGE_MAX_DAYS} days or less, then use Load more to go further.`
+  return null
+}
+
+/** "1/2/2027" — shortDate() plus the year, for lists that can span years. */
+export function shortDateWithYear(dateStr: string): string {
+  return `${Number(dateStr.slice(5, 7))}/${Number(dateStr.slice(8, 10))}/${dateStr.slice(0, 4)}`
+}
+
 /** Common shape of a HOLIDAY-checkable marker, loose enough to cover both
  *  server-side markers (Date fields) and markers as they arrive over the
  *  wire (JSON-serialized ISO strings) — see isoDateOnly()'s comment in

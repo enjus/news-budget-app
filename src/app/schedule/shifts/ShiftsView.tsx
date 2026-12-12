@@ -1,6 +1,6 @@
 "use client"
 
-import { SCHEDULE_START_DATE, SCHEDULE_START_LABEL, isBeforeScheduleStart } from "@/lib/schedule"
+import { SCHEDULE_START_DATE, SCHEDULE_START_LABEL, isBeforeScheduleStart, shortDateWithYear } from "@/lib/schedule"
 import { FloorDateInput } from "@/components/schedule/FloorDateInput"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
@@ -16,14 +16,22 @@ import type { ShiftDay, ShiftRosterPerson } from "@/lib/hooks/useShifts"
 interface ShiftsViewProps {
   start: string
   end: string
-  /** Last date covered so far: `end` plus whatever "Load more" has added. */
-  loadedEnd: string
+  /** Last date actually loaded: `end` plus whatever "Load more" has added,
+   *  or null before the first page arrives. */
+  loadedEnd: string | null
   onRangeChange: (start: string, end: string) => void
   roster: ShiftRosterPerson[]
   days: ShiftDay[]
+  /** false until the first page arrives. */
+  hasData: boolean
+  /** Why Start/End can't be loaded (blank, reversed, too long), or null. */
+  rangeError: string | null
   isLoading: boolean
   isLoadingMore: boolean
+  /** The latest fetch failed — the first page, a "Load more", or a refresh. */
+  loadFailed: boolean
   onLoadMore: () => void
+  onRetry: () => void
   onSaved: () => void
 }
 
@@ -31,7 +39,10 @@ function emptyRoles(): Record<string, []> {
   return Object.fromEntries(SHIFT_ROLES.map((r) => [r, []]))
 }
 
-export function ShiftsView({ start, end, loadedEnd, onRangeChange, roster, days, isLoading, isLoadingMore, onLoadMore, onSaved }: ShiftsViewProps) {
+export function ShiftsView({
+  start, end, loadedEnd, onRangeChange, roster, days, hasData, rangeError,
+  isLoading, isLoadingMore, loadFailed, onLoadMore, onRetry, onSaved,
+}: ShiftsViewProps) {
   // Local-only placeholders for a shift day added directly by date (issue
   // #19 §6 extension — an ad-hoc coverage day like a weeknight protest,
   // which has no weekend/holiday basis of its own). A placeholder exists
@@ -57,6 +68,10 @@ export function ShiftsView({ start, end, loadedEnd, onRangeChange, roster, days,
       .map((date) => ({ date, holiday: null, adHoc: true, roles: emptyRoles() }))
     return [...days, ...placeholders].sort((a, b) => a.date.localeCompare(b.date))
   }, [days, manualDates])
+  // Once "Load more" runs the list past a new year, bare "Sat 1/2" headers
+  // would repeat, so every header carries its year.
+  const spansYears =
+    combinedDays.length > 0 && combinedDays[0].date.slice(0, 4) !== combinedDays[combinedDays.length - 1].date.slice(0, 4)
 
   function handleAddDay() {
     if (!newDate) return
@@ -64,8 +79,12 @@ export function ShiftsView({ start, end, loadedEnd, onRangeChange, roster, days,
       toast.error(`The schedule starts ${SCHEDULE_START_LABEL}.`)
       return
     }
+    if (!loadedEnd) {
+      toast.error("Fix the date range above first.")
+      return
+    }
     if (newDate < start || newDate > loadedEnd) {
-      toast.error("Pick a date within the range above (or widen it first).")
+      toast.error(`Pick a date from ${shortDateWithYear(start)} through ${shortDateWithYear(loadedEnd)}, or change the range or use Load more first.`)
       return
     }
     setManualDates((prev) => (prev.includes(newDate) ? prev : [...prev, newDate]))
@@ -110,11 +129,22 @@ export function ShiftsView({ start, end, loadedEnd, onRangeChange, roster, days,
         </div>
       </div>
 
-      {isLoading ? (
+      {rangeError ? (
+        <p role="alert" className="text-sm text-destructive">{rangeError}</p>
+      ) : isLoading ? (
         <div className="space-y-2">
           {Array.from({ length: 6 }).map((_, i) => (
             <Skeleton key={i} className="h-24 w-full rounded-lg" />
           ))}
+        </div>
+      ) : !hasData ? (
+        <div role="alert" className="flex items-center gap-3 text-sm text-destructive">
+          {loadFailed ? "Couldn't load shifts." : "Loading…"}
+          {loadFailed && (
+            <Button variant="outline" size="sm" onClick={onRetry}>
+              Try again
+            </Button>
+          )}
         </div>
       ) : (
         <div className="space-y-4">
@@ -125,7 +155,7 @@ export function ShiftsView({ start, end, loadedEnd, onRangeChange, roster, days,
             <div key={day.date} className="rounded-lg border p-3 space-y-3">
               <div className="flex items-center gap-2">
                 <span className="font-medium">
-                  {weekdayAbbrev(day.date)} {shortDate(day.date)}
+                  {weekdayAbbrev(day.date)} {spansYears ? shortDateWithYear(day.date) : shortDate(day.date)}
                 </span>
                 {day.holiday && (
                   <Badge variant="secondary" title={day.holiday.label}>
@@ -154,10 +184,24 @@ export function ShiftsView({ start, end, loadedEnd, onRangeChange, roster, days,
             </div>
           ))}
           <div className="flex flex-col items-center gap-1 pt-2">
+            {/* mutate() refetches pages 0..size-1, so this retries a failed
+                "Load more" page as well as a failed refresh after a save. */}
+            {loadFailed && !isLoadingMore && (
+              <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
+                Couldn&apos;t load some shift days.
+                <Button variant="outline" size="sm" onClick={onRetry}>
+                  Try again
+                </Button>
+              </div>
+            )}
             <Button variant="outline" onClick={onLoadMore} disabled={isLoadingMore}>
               {isLoadingMore ? "Loading…" : "Load more"}
             </Button>
-            <p className="text-xs text-muted-foreground">Showing through {weekdayAbbrev(loadedEnd)} {shortDate(loadedEnd)}</p>
+            {loadedEnd && (
+              <p className="text-xs text-muted-foreground">
+                Showing {shortDateWithYear(start)} through {weekdayAbbrev(loadedEnd)} {shortDateWithYear(loadedEnd)}
+              </p>
+            )}
           </div>
         </div>
       )}

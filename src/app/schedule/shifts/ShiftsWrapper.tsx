@@ -26,7 +26,7 @@ export function ShiftsWrapper() {
   const initialStart = requested && /^\d{4}-\d{2}-\d{2}$/.test(requested) ? clampToScheduleStart(requested) : scheduleToday()
   const [start, setStart] = useState(initialStart)
   const [end, setEnd] = useState(() => addDays(initialStart, DEFAULT_RANGE_DAYS))
-  const { roster, days, loadedEnd, isLoading, isLoadingMore, loadMore, mutate } = useShiftPages(start, end, LOAD_MORE_DAYS)
+  const { roster, days, hasData, loadedEnd, rangeError, isLoading, isLoadingMore, error, loadMore, mutate } = useShiftPages(start, end, LOAD_MORE_DAYS)
 
   return (
     <ShiftsView
@@ -36,9 +36,13 @@ export function ShiftsWrapper() {
       onRangeChange={(s, e) => { setStart(clampToScheduleStart(s)); setEnd(e) }}
       roster={roster}
       days={days}
+      hasData={hasData}
+      rangeError={rangeError}
       isLoading={isLoading}
       isLoadingMore={isLoadingMore}
+      loadFailed={error !== undefined}
       onLoadMore={loadMore}
+      onRetry={() => mutate()}
       onSaved={() => mutate()}
     />
   )

@@ -4,14 +4,13 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { createShiftAssignmentSchema } from "@/lib/validations";
 import { canEditSchedule, dateOnly, toDateString, SHIFT_ROLES } from "@/lib/utils";
-import { clampToScheduleStart, resolveDay, detectShiftConflict, describeShiftConflict, shiftDaysInWindow, mergeShiftDays, type AvailabilityEntry } from "@/lib/schedule";
+import { clampToScheduleStart, SHIFT_RANGE_MAX_DAYS, resolveDay, detectShiftConflict, describeShiftConflict, shiftDaysInWindow, mergeShiftDays, type AvailabilityEntry } from "@/lib/schedule";
 import { loadScheduleWindow } from "@/lib/schedule-queries";
 import { checkWriteLimit, requireJSON, prismaErrorCode } from "@/lib/api-helpers";
 
 export const dynamic = 'force-dynamic'
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const MAX_RANGE_DAYS = 400; // a ~6-month rotation season (§6) plus buffer
 
 // GET: shift days in [start, end] — every Saturday/Sunday plus observed
 // holidays — each with its 4 role slots, assignees, and conflict warnings.
@@ -22,6 +21,9 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const requestedStart = searchParams.get("start");
     const end = searchParams.get("end");
+    // `roster=0`: skip the assign-picker roster — /schedule/shifts' later
+    // "Load more" pages, which reuse the first page's.
+    const includeRoster = searchParams.get("roster") !== "0";
 
     if (!requestedStart || !DATE_RE.test(requestedStart) || !end || !DATE_RE.test(end)) {
       return NextResponse.json({ error: "start and end (YYYY-MM-DD) are required" }, { status: 400 });
@@ -38,8 +40,8 @@ export async function GET(request: NextRequest) {
     const startDate = dateOnly(start);
     const endDate = dateOnly(end);
     const dayCount = Math.round((endDate.getTime() - startDate.getTime()) / (24 * 60 * 60 * 1000)) + 1;
-    if (dayCount > MAX_RANGE_DAYS) {
-      return NextResponse.json({ error: `Range too large — max ${MAX_RANGE_DAYS} days` }, { status: 400 });
+    if (dayCount > SHIFT_RANGE_MAX_DAYS) {
+      return NextResponse.json({ error: `Range too large — max ${SHIFT_RANGE_MAX_DAYS} days` }, { status: 400 });
     }
 
     const [{ roster, availabilityByPerson, workScheduleByPerson, markers }, assignments] = await Promise.all([
@@ -98,7 +100,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       start,
       end,
-      roster: roster.map((p) => ({ id: p.id, name: p.name })),
+      roster: includeRoster ? roster.map((p) => ({ id: p.id, name: p.name })) : [],
       days,
     });
   } catch (error) {
