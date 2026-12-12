@@ -186,7 +186,7 @@ function PersonRow({
 }) {
   return (
     <div className="flex items-stretch">
-      <div className="sticky left-0 z-10 bg-background pr-2 w-40 shrink-0 flex items-center justify-between gap-1 text-sm">
+      <div className="sticky left-0 z-10 bg-background pr-2 w-40 sm:w-56 shrink-0 flex items-center justify-between gap-1 text-sm">
         <span className="truncate">{displayName(person.name)}</span>
         {onEditWeek && (
           <Button
@@ -267,9 +267,9 @@ export function TeamsView({
   const gridTemplate = isMonth
     ? `repeat(${columns.length}, minmax(${MONTH_COL_REM}rem, 1fr))`
     : `repeat(${columns.length}, 1fr)`
-  // Name column (w-40) + gap-2 + day columns + their gap-1 gutters — the
+  // Name column (w-56 from sm; w-40 below, where the extra 4rem is just slack) + gap-2 + day columns + their gap-1 gutters — the
   // floor that makes Month scroll sideways instead of squeezing cells.
-  const monthMinWidth = `${10.5 + columns.length * (MONTH_COL_REM + 0.25) - 0.25}rem`
+  const monthMinWidth = `${14.5 + columns.length * (MONTH_COL_REM + 0.25) - 0.25}rem`
 
   // Drag state, the window mouseup and stuck-drag handling live in
   // useDragRange (shared with MonthCalendar); rows are people here.
@@ -435,7 +435,7 @@ export function TeamsView({
               Single day pin to the page, just under the sticky TopNav (h-14
               plus its 1px border). */}
           <div className={`sticky z-20 flex items-stretch bg-background pb-1 ${isMonth ? "top-0" : "top-[calc(3.5rem+1px)]"}`}>
-            <div data-name-col className="sticky left-0 z-10 bg-background pr-2 w-40 shrink-0" />
+            <div data-name-col className="sticky left-0 z-10 bg-background pr-2 w-40 sm:w-56 shrink-0" />
             <div className="flex-1">
               <MarkerBand weekDates={columns.map((i) => weekDates[i])} markers={markers} columnTemplate={gridTemplate} />
               <div className="grid gap-1 text-xs text-muted-foreground text-center" style={{ gridTemplateColumns: gridTemplate }}>

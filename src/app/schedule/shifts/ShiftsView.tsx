@@ -1,6 +1,6 @@
 "use client"
 
-import { SCHEDULE_START_DATE, SCHEDULE_START_LABEL, isBeforeScheduleStart, scheduleToday } from "@/lib/schedule"
+import { SCHEDULE_START_DATE, SCHEDULE_START_LABEL, isBeforeScheduleStart } from "@/lib/schedule"
 import { FloorDateInput } from "@/components/schedule/FloorDateInput"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
@@ -10,16 +10,20 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Badge } from "@/components/ui/badge"
 import { ShiftRoleSlot } from "@/components/schedule/ShiftRoleSlot"
-import { SHIFT_ROLE_LABELS, SHIFT_ROLES, addDays, weekdayAbbrev, shortDate } from "@/lib/utils"
+import { SHIFT_ROLE_LABELS, SHIFT_ROLES, weekdayAbbrev, shortDate } from "@/lib/utils"
 import type { ShiftDay, ShiftRosterPerson } from "@/lib/hooks/useShifts"
 
 interface ShiftsViewProps {
   start: string
   end: string
+  /** Last date covered so far: `end` plus whatever "Load more" has added. */
+  loadedEnd: string
   onRangeChange: (start: string, end: string) => void
   roster: ShiftRosterPerson[]
   days: ShiftDay[]
   isLoading: boolean
+  isLoadingMore: boolean
+  onLoadMore: () => void
   onSaved: () => void
 }
 
@@ -27,7 +31,7 @@ function emptyRoles(): Record<string, []> {
   return Object.fromEntries(SHIFT_ROLES.map((r) => [r, []]))
 }
 
-export function ShiftsView({ start, end, onRangeChange, roster, days, isLoading, onSaved }: ShiftsViewProps) {
+export function ShiftsView({ start, end, loadedEnd, onRangeChange, roster, days, isLoading, isLoadingMore, onLoadMore, onSaved }: ShiftsViewProps) {
   // Local-only placeholders for a shift day added directly by date (issue
   // #19 §6 extension — an ad-hoc coverage day like a weeknight protest,
   // which has no weekend/holiday basis of its own). A placeholder exists
@@ -60,7 +64,7 @@ export function ShiftsView({ start, end, onRangeChange, roster, days, isLoading,
       toast.error(`The schedule starts ${SCHEDULE_START_LABEL}.`)
       return
     }
-    if (newDate < start || newDate > end) {
+    if (newDate < start || newDate > loadedEnd) {
       toast.error("Pick a date within the range above (or widen it first).")
       return
     }
@@ -70,17 +74,7 @@ export function ShiftsView({ start, end, onRangeChange, roster, days, isLoading,
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 space-y-6">
-      <div className="flex items-center justify-between flex-wrap gap-3">
-        <h1 className="text-xl font-semibold">Shifts</h1>
-        <div className="flex items-center gap-2 flex-wrap">
-          <Button variant="outline" size="sm" onClick={() => onRangeChange(scheduleToday(), addDays(scheduleToday(), 56))}>
-            Next 8 weeks
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => onRangeChange(scheduleToday(), addDays(scheduleToday(), 182))}>
-            Next 6 months
-          </Button>
-        </div>
-      </div>
+      <h1 className="text-xl font-semibold">Shifts</h1>
 
       <div className="flex items-end gap-3 flex-wrap">
         <div className="space-y-1.5">
@@ -122,10 +116,11 @@ export function ShiftsView({ start, end, onRangeChange, roster, days, isLoading,
             <Skeleton key={i} className="h-24 w-full rounded-lg" />
           ))}
         </div>
-      ) : combinedDays.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No shift days in this range.</p>
       ) : (
         <div className="space-y-4">
+          {combinedDays.length === 0 && (
+            <p className="text-sm text-muted-foreground">No shift days in this range.</p>
+          )}
           {combinedDays.map((day) => (
             <div key={day.date} className="rounded-lg border p-3 space-y-3">
               <div className="flex items-center gap-2">
@@ -158,6 +153,12 @@ export function ShiftsView({ start, end, onRangeChange, roster, days, isLoading,
               </div>
             </div>
           ))}
+          <div className="flex flex-col items-center gap-1 pt-2">
+            <Button variant="outline" onClick={onLoadMore} disabled={isLoadingMore}>
+              {isLoadingMore ? "Loading…" : "Load more"}
+            </Button>
+            <p className="text-xs text-muted-foreground">Showing through {weekdayAbbrev(loadedEnd)} {shortDate(loadedEnd)}</p>
+          </div>
         </div>
       )}
     </div>
