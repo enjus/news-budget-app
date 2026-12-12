@@ -39,8 +39,9 @@ interface KindStyle {
 // is a solid fill in the same violet as its "off" chip; an unobserved
 // holiday is an outline, a PTO-restricted period (kind BLACKOUT) a dashed
 // amber border with a warning icon — time off is still possible then, just
-// subject to extra scrutiny (amber matching AvailabilityChip's
-// "PTO-restricted period" dot).
+// subject to extra scrutiny. The band is the only PTO-restricted indicator
+// on the grid (it stays pinned while the roster scrolls), so day cells carry
+// no per-day flag.
 function kindStyle(marker: CalendarMarker): KindStyle {
   if (marker.kind === "HOLIDAY" && marker.observed) {
     return {

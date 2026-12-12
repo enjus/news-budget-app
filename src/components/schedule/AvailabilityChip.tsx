@@ -66,15 +66,9 @@ export function resolvedSegmentClasses(segment: ResolvedSegment): string {
 
 interface AvailabilityChipProps {
   day: ResolvedDayLike
-  /** Small flag for an entry that falls inside a PTO-restricted period
-   *  (CalendarMarker kind BLACKOUT)
-   *  (issue #19 §3: "a flag on the chip... a manager scanning the week sees
-   *  the exceptions after the fact"). Only meaningful for explicit entries. */
-  inBlackout?: boolean
   /** Whole-day note, from the resolved Availability row — only meaningful
    *  when `day` isn't split. Surfaced as a small indicator + full text on
-   *  hover (the cell is too small for inline text), the same reveal pattern
-   *  already used for `inBlackout` — a note otherwise has no way to show up
+   *  hover (the cell is too small for inline text) — a note otherwise has no way to show up
    *  anywhere but the Today view or a CSV export. */
   note?: string | null
   /** Per-half notes for a split day — parallels `note` but keyed to AM/PM,
@@ -99,7 +93,7 @@ interface AvailabilityChipProps {
  *  and labeled — which half is worked and which isn't is exactly the
  *  information a split day exists to carry, so collapsing it to a single
  *  "Split" chip (the original behavior) lost the one thing worth showing. */
-export function AvailabilityChip({ day, inBlackout, note, amNote, pmNote, shiftRoles, size = "md", className }: AvailabilityChipProps) {
+export function AvailabilityChip({ day, note, amNote, pmNote, shiftRoles, size = "md", className }: AvailabilityChipProps) {
   const textSize = size === "sm" ? "text-[10px]" : "text-xs"
   // Same rule /schedule/shifts flags with: an explicit OUT beat the shift.
   const shiftConflict = shiftRoles && shiftRoles.length > 0 && day && detectShiftConflict(day) !== null
@@ -134,11 +128,6 @@ export function AvailabilityChip({ day, inBlackout, note, amNote, pmNote, shiftR
           PM {resolvedSegmentLabel(day.pm)}
           {pmNote && <span className="ml-0.5 shrink-0 text-sky-600 dark:text-sky-400">●</span>}
         </div>
-        {inBlackout && (
-          <span className="px-1 shrink-0 text-amber-600 dark:text-amber-400" title="Falls in a PTO-restricted period">
-            ●
-          </span>
-        )}
         {conflictDot && <span className="px-0.5">{conflictDot}</span>}
       </div>
     )
@@ -153,11 +142,6 @@ export function AvailabilityChip({ day, inBlackout, note, amNote, pmNote, shiftR
       <span className="truncate min-w-0">{label}</span>
       {note && (
         <span className="ml-0.5 shrink-0 text-sky-600 dark:text-sky-400" title={note}>
-          ●
-        </span>
-      )}
-      {inBlackout && (
-        <span className="ml-0.5 shrink-0 text-amber-600 dark:text-amber-400" title="Falls in a PTO-restricted period">
           ●
         </span>
       )}

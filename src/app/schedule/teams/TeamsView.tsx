@@ -150,7 +150,6 @@ function DayCell({
     >
       <AvailabilityChip
         day={day}
-        inBlackout={day?.inBlackout ?? false}
         note={day?.note}
         amNote={day?.amNote}
         pmNote={day?.pmNote}

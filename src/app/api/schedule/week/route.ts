@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { addDays, dateOnly, toDateString } from "@/lib/utils";
-import { resolveDay, resolveNotes, detectBlackoutOverlap, expandDateRange, isBeforeScheduleStart, shiftRolesOn, type AvailabilityEntry } from "@/lib/schedule";
+import { resolveDay, resolveNotes, expandDateRange, isBeforeScheduleStart, shiftRolesOn, type AvailabilityEntry } from "@/lib/schedule";
 import { loadScheduleWindow, toShiftEntries } from "@/lib/schedule-queries";
 
 export const dynamic = 'force-dynamic'
@@ -55,7 +55,6 @@ export async function GET(request: NextRequest) {
       ["HOLIDAY", "BLACKOUT", "NOTE"]
     );
     const holidayMarkers = markers.filter((m) => m.kind === "HOLIDAY");
-    const blackoutMarkers = markers.filter((m) => m.kind === "BLACKOUT");
 
     const people = roster.map((person) => {
       const rows = availabilityByPerson.get(person.id) ?? [];
@@ -72,9 +71,8 @@ export async function GET(request: NextRequest) {
         // them (the standing pattern would show everyone as working).
         if (isBeforeScheduleStart(date)) return { date, untracked: true as const };
         const resolved = resolveDay(dateOnly(date), entries, personWorkSchedule, holidayMarkers, shifts);
-        const inBlackout = detectBlackoutOverlap([date], blackoutMarkers).length > 0;
         const rowsForDate = rows.filter((r) => toDateString(r.date) === date);
-        return { date, ...resolved, ...resolveNotes(resolved, rowsForDate), inBlackout, ...shiftRolesOn(shifts, date) };
+        return { date, ...resolved, ...resolveNotes(resolved, rowsForDate), ...shiftRolesOn(shifts, date) };
       });
 
       return {
