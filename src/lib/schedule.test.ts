@@ -8,6 +8,9 @@ import {
   mergeShiftDays,
   isBeforeScheduleStart,
   clampToScheduleStart,
+  shiftRangeError,
+  shortDateWithYear,
+  SHIFT_RANGE_MAX_DAYS,
   expandDateRange,
   computeWeekDiff,
   monthBandMarkers,
@@ -392,6 +395,36 @@ describe("schedule start floor (issue #85)", () => {
     expect(week).toHaveLength(7)
     expect(week.filter(isBeforeScheduleStart)).toEqual(["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31"])
     expect(week.filter((d) => !isBeforeScheduleStart(d))).toEqual(["2027-01-01", "2027-01-02", "2027-01-03"])
+  })
+})
+
+describe("shiftRangeError", () => {
+  it("accepts a normal window, a one-day window, and exactly the max", () => {
+    expect(shiftRangeError("2027-01-01", "2027-07-02")).toBeNull()
+    expect(shiftRangeError("2027-03-06", "2027-03-06")).toBeNull()
+    expect(shiftRangeError("2027-01-01", "2028-02-04")).toBeNull() // day 400
+  })
+
+  it("rejects blank or partial dates", () => {
+    expect(shiftRangeError("2027-01-01", "")).toMatch(/end date/)
+    expect(shiftRangeError("", "2027-02-01")).toMatch(/start date/)
+  })
+
+  it("rejects an end before the start", () => {
+    expect(shiftRangeError("2027-03-01", "2027-02-28")).toMatch(/on or after Start/)
+  })
+
+  it("rejects a window over the max, counted from the clamped start", () => {
+    expect(shiftRangeError("2027-01-01", "2028-02-05")).toMatch(String(SHIFT_RANGE_MAX_DAYS))
+    // Starting before the cutover counts from the cutover, as the route does.
+    expect(shiftRangeError("2026-06-01", "2028-02-04")).toBeNull()
+  })
+})
+
+describe("shortDateWithYear", () => {
+  it("drops leading zeros and appends the year", () => {
+    expect(shortDateWithYear("2028-01-02")).toBe("1/2/2028")
+    expect(shortDateWithYear("2027-12-31")).toBe("12/31/2027")
   })
 })
 

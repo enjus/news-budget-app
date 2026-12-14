@@ -660,7 +660,9 @@ export function diffFromDefaultWeek(
 
 export const CALENDAR_MARKER_KIND_LABELS: Record<string, string> = {
   HOLIDAY: "Holiday",
-  BLACKOUT: "Blackout",
+  // Stored kind stays BLACKOUT; time off is still possible in one, just
+  // subject to extra scrutiny, so it's shown as "PTO restricted".
+  BLACKOUT: "PTO restricted",
   NOTE: "Note",
 }
 

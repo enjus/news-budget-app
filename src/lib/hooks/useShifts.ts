@@ -1,5 +1,7 @@
 import useSWR from "swr"
-import type { ShiftConflictInfo } from "@/lib/schedule"
+import useSWRInfinite from "swr/infinite"
+import { shiftRangeError, type ShiftConflictInfo } from "@/lib/schedule"
+import { addDays } from "@/lib/utils"
 
 export type { ShiftConflictInfo }
 
@@ -49,6 +51,48 @@ export function useShifts(start: string, end: string) {
     hasData: data !== undefined,
     isLoading,
     error,
+    mutate,
+  }
+}
+
+/** /schedule/shifts' paged read: page 0 is [start, end], and each further
+ *  page (`loadMore()`) is the next `step` days after the last. Paged rather
+ *  than widening one window because GET /api/schedule/shifts caps a request
+ *  at SHIFT_RANGE_MAX_DAYS. Changing `start` or `end` changes page 0's key,
+ *  which resets to one page. An invalid range (blank, reversed, too long) is
+ *  reported as `rangeError` and never fetched. Pages fetch in parallel, so
+ *  `mutate()` (which revalidates every loaded page) costs one round trip,
+ *  not one per page; pages after the first skip the roster (`roster=0`). */
+export function useShiftPages(start: string, end: string, step: number) {
+  const rangeError = shiftRangeError(start, end)
+  const { data, size, setSize, isLoading, isValidating, error, mutate } = useSWRInfinite<ShiftsResponse>(
+    (index) => {
+      if (rangeError) return null
+      if (index === 0) return `/api/schedule/shifts?start=${start}&end=${end}`
+      return `/api/schedule/shifts?start=${addDays(end, 1 + (index - 1) * step)}&end=${addDays(end, index * step)}&roster=0`
+    },
+    { parallel: true },
+  )
+  const loaded = rangeError ? undefined : data
+
+  return {
+    roster: loaded?.[0]?.roster ?? [],
+    days: loaded?.flatMap((page) => page.days) ?? [],
+    /** false until page 0 arrives — `days` is [] while loading too. */
+    hasData: loaded !== undefined,
+    /** Last date actually loaded (the last page that arrived), or null
+     *  before any has. A failed "Load more" doesn't move it. */
+    loadedEnd: loaded && loaded.length > 0 ? loaded[loaded.length - 1].end : null,
+    rangeError,
+    /** True only for the first page — later pages use `isLoadingMore`, so
+     *  the list already shown stays put while the next chunk arrives. */
+    isLoading: !rangeError && isLoading,
+    isLoadingMore: isValidating && loaded !== undefined && loaded.length < size,
+    /** Set when the latest fetch failed; `loaded` keeps the pages that did. */
+    error: rangeError ? undefined : error,
+    /** Asks for one page past what has actually loaded, so after a failed
+     *  load the same call retries that page rather than skipping past it. */
+    loadMore: () => setSize((loaded?.length ?? 0) + 1),
     mutate,
   }
 }

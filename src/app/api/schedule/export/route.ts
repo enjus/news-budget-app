@@ -94,7 +94,7 @@ export async function GET(request: NextRequest) {
     const holidayMarkers = markers.filter((m) => m.kind === "HOLIDAY");
     const blackoutMarkers = markers.filter((m) => m.kind === "BLACKOUT");
 
-    const rows: string[] = [toCsvRow(["Person", "Teams", "Date", "Status", "Note", "In blackout", "Shift"])];
+    const rows: string[] = [toCsvRow(["Person", "Teams", "Date", "Status", "Note", "PTO restricted", "Shift"])];
 
     for (const person of roster) {
       const teamNames = person.teamIds.map((id) => teamNameById.get(id) ?? id).join("; ");

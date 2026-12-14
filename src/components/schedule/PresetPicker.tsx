@@ -60,7 +60,7 @@ async function postAvailability(personId: string, startDate: string, endDate: st
     const err = await res.json()
     throw new Error(err.error ?? "Failed to save")
   }
-  return res.json() as Promise<{ entries: unknown[]; warnings: { label: string; dates: string[] }[] }>
+  return res.json() as Promise<{ entries: unknown[]; warnings: { kind: string; label: string; dates: string[] }[] }>
 }
 
 export function PresetPicker({ open, onOpenChange, personId, date, initialEndDate, initialDay, knownDays, onSaved }: PresetPickerProps) {
@@ -105,7 +105,13 @@ export function PresetPicker({ open, onOpenChange, personId, date, initialEndDat
       const rows = preset === "CUSTOM" ? presetRows(preset, { am: amStatus, pm: pmStatus }) : presetRows(preset)
       const result = await postAvailability(personId, startDate, endDate, rows, note, effectiveSkip)
       if (result.warnings.length > 0) {
-        result.warnings.forEach((w) => toast.warning(`${w.label}: ${w.dates.join(", ")}`))
+        result.warnings.forEach((w) =>
+          toast.warning(
+            w.kind === "BLACKOUT"
+              ? `PTO restricted (${w.label}) — time off here gets extra scrutiny: ${w.dates.join(", ")}`
+              : `${w.label}: ${w.dates.join(", ")}`,
+          ),
+        )
       } else {
         toast.success("Saved")
       }

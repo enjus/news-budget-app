@@ -42,8 +42,8 @@ export function CalendarView() {
     start: `${nextYear}-01-01`,
     end: `${nextYear}-12-31`,
   })
-  // The reminder is specifically about holidays/blackouts ("No holidays or
-  // blackout added..." below) — an unrelated NOTE marker (e.g. a "Q1
+  // The reminder is specifically about holidays/PTO-restricted periods ("No holidays or
+  // PTO-restricted periods added..." below) — an unrelated NOTE marker (e.g. a "Q1
   // planning day" reminder) must not silently suppress it just because
   // *some* marker exists for next year.
   const nextYearHolidayOrBlackout = nextYearMarkers.filter((m) => m.kind === "HOLIDAY" || m.kind === "BLACKOUT")
@@ -129,7 +129,7 @@ export function CalendarView() {
       {showNextYearPrompt && !nextYearLoading && nextYearHolidayOrBlackout.length === 0 && (
         <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/40 px-4 py-3">
           <p className="text-sm">
-            No holidays or blackout added for {nextYear} yet — shifts get filled months ahead, so it&apos;s worth adding these soon.
+            No holidays or PTO-restricted periods added for {nextYear} yet — shifts get filled months ahead, so it&apos;s worth adding these soon.
           </p>
           <Button size="sm" variant="outline" onClick={() => setYear(nextYear)}>
             Go to {nextYear}
