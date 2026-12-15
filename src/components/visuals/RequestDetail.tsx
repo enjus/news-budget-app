@@ -41,7 +41,6 @@ const TEXTAREA_CLASS =
   "w-full rounded-md border bg-background px-3 py-2 text-base ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 md:text-sm"
 
 const DESK_NOTE_LABEL = "Note for the photog and reporter"
-const DESK_NOTE_PLACEHOLDER = "Vickie will contact this person and set something up for next week."
 
 const CONFIRM_COPY = {
   cancel: {
@@ -242,7 +241,6 @@ export function RequestDetail({ request, onUpdate }: RequestDetailProps) {
               rows={2}
               maxLength={DESK_NOTE_MAX}
               autoComplete="off"
-              placeholder={DESK_NOTE_PLACEHOLDER}
               value={assignNote ?? request.deskNote ?? ""}
               onChange={(e) => setAssignNote(e.target.value)}
             />
@@ -428,7 +426,6 @@ export function RequestDetail({ request, onUpdate }: RequestDetailProps) {
               rows={4}
               maxLength={DESK_NOTE_MAX}
               autoComplete="off"
-              placeholder={DESK_NOTE_PLACEHOLDER}
               value={noteDraft}
               onChange={(e) => setNoteDraft(e.target.value)}
             />

@@ -104,7 +104,7 @@ TypeScript will flag the remaining `storyId: string` assumptions (e.g. `VisualWi
 
 ## 7. UI and flag
 
-- A "Request" form beside "Add" in `VisualSection.tsx`. Prefill `deadline` from the story's `onlinePubDate` and the description placeholder from `budgetLine`.
+- A "Request" form beside "Add" in `VisualSection.tsx`. Prefill `deadline` from the story's `onlinePubDate`. (The description placeholder is now one fixed example for every request form, "e.g. Photos of the new light-rail station before Tuesday's opening", Dec 14.)
 - The form has an optional **"Link to data"** field with helper text: "SharePoint, OneDrive, or Google Sheets link. Make sure the visuals desk can open it." Where the request is displayed, render the link only if it passes `parseDataUrl` again (defense in depth), with `target="_blank"` and `rel="noopener noreferrer"`.
 - Sharing permissions live in SharePoint/Google, not this app. The app only stores the link.
 - Flag: `VISUAL_REQUESTS_ENABLED = process.env.NEXT_PUBLIC_VISUAL_REQUESTS_ENABLED === "true"` in `features.ts`. Add to `.env.example` and the Feature Flags section of CLAUDE.md.

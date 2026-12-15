@@ -7,7 +7,7 @@ Source: issue #23; builds on [`visual-requests-slice-1.md`](visual-requests-slic
 Everything needed to turn `NEXT_PUBLIC_VISUAL_REQUESTS_ENABLED` on in production:
 
 1. A **`/requests` dashboard** where the visuals desk sees and works the queue.
-2. **Standalone requests**: filed with no story, worked to delivered on their own, attached to a story later. ("Gov. Tina Kotek is speaking in Portland, update our file photos.")
+2. **Standalone requests**: filed with no story, worked to delivered on their own, attached to a story later (for example, updating file photos of an official ahead of a visit).
 3. A **request detail page** at `/requests/[id]`, the one place every lifecycle action happens.
 4. **Attach to story** on a request, which also gives unplaced visuals (left by a story delete) somewhere to go.
 5. **Email updates**: the desk email works without a story and links to the request page; the IN_PROGRESS story-delete notice points at the request.
@@ -190,8 +190,8 @@ The story route's call drops its `if (visual.story)` guard; both POST routes cal
 
 **Desk note** (added Dec 2, Ryan):
 
-- `Visual.deskNote` (nullable String, additive `db push`): the desk's note for the photographer and reporter, e.g. "Vickie will contact this person and set something up for next week." Separate from the requester's `notes`, which it never touches. Trimmed; blank is stored as null; at most `DESK_NOTE_MAX` (1,000) characters, enforced by `updateVisualSchema`. Filing a request can't set it.
-- On the request page, the Assign/Reassign block has an optional "Note for the photog and reporter" box under the person picker, prefilled with the current note. Picking a person no longer saves on its own: the **Assign** / **Reassign** button saves the person and the note (if it was touched) in one PATCH. The note shows as a "Desk note" row right after "Assigned to".
+- `Visual.deskNote` (nullable String, additive `db push`): the desk's note for the photographer and reporter, e.g. who will contact the subject and when the shoot will be set up. Separate from the requester's `notes`, which it never touches. Trimmed; blank is stored as null; at most `DESK_NOTE_MAX` (1,000) characters, enforced by `updateVisualSchema`. Filing a request can't set it.
+- On the request page, the Assign/Reassign block has an optional "Note for the photog and reporter" box under the person picker, prefilled with the current note. It has no placeholder (Dec 14, Elliot: placeholder text naming real people read like real data); the help text below it says it's sent with the assignment emails. Picking a person no longer saves on its own: the **Assign** / **Reassign** button saves the person and the note (if it was touched) in one PATCH. The note shows as a "Desk note" row right after "Assigned to".
 - Later edits: an "Add desk note" / "Edit desk note" button (`deskNote` action in `canActOnVisual`) for elevated roles and the current assignee, never the requester as such, and not once the request is DELIVERED, DECLINED or CANCELED (409 from the PATCH, like the details lock). A PLANNED credit can't have one (400). Editing it on its own sends no email.
 - Emails: `notifyVisualAssignment()` re-reads the row after the PATCH, so a note saved with the assignment goes in that assignment's assignee, requester, editor and Notify on assignment emails, as the first row, "Desk note: …" (HTML-escaped, newlines as `<br>`), and is left out when empty. The previous assignee's "reassigned" email doesn't include it.
 

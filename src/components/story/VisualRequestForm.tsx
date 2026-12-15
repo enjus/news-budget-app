@@ -258,11 +258,7 @@ export function VisualRequestForm({
             autoComplete="off"
             required
             aria-required
-            placeholder={
-              standalone
-                ? "e.g. Gov. Kotek speaks in Portland on Tuesday; update our file photos"
-                : "e.g. Portrait of the new superintendent for Sunday's story"
-            }
+            placeholder="e.g. Photos of the new light-rail station before Tuesday's opening"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
           />
