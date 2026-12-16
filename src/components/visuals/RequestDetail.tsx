@@ -296,7 +296,7 @@ export function RequestDetail({ request, onUpdate }: RequestDetailProps) {
           )}
           {buttons.has("attach") && (
             <Button size="sm" variant="outline" disabled={busy} onClick={() => setAttachOpen(true)}>
-              <Link2 className="size-4" /> {request.story ? "Move to another story" : "Attach to story"}
+              <Link2 className="size-4" /> {request.story ? "Change story" : "Attach to story"}
             </Button>
           )}
           {buttons.has("decline") && (
@@ -373,8 +373,11 @@ export function RequestDetail({ request, onUpdate }: RequestDetailProps) {
         open={attachOpen}
         onOpenChange={setAttachOpen}
         currentStoryId={request.storyId}
+        currentStorySlug={request.story?.slug ?? null}
         onPick={(story) =>
-          patch({ storyId: story.id }, request.story ? `Moved to ${story.slug}` : `Attached to ${story.slug}`)
+          story
+            ? patch({ storyId: story.id }, request.story ? `Moved to ${story.slug}` : `Attached to ${story.slug}`)
+            : patch({ storyId: null }, request.story ? `Unattached from ${request.story.slug}` : "Unattached")
         }
       />
 

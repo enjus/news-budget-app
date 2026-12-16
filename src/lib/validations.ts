@@ -668,9 +668,9 @@ export const updateVisualSchema = z
     status: VisualStatusEnum.optional(),
     declineReason: z.string().max(500).nullable().optional(),
     priority: VisualPriorityEnum.optional(),
-    // Attach a request to a story, or move it to another. No null: detaching
-    // back to "no story" isn't supported (slice 3, decision 4).
-    storyId: z.string().cuid().optional(),
+    // Attach a request to a story, move it to another, or null to unattach it
+    // (Dec 16, reversing slice 3 decision 4). PLANNED credits are refused by the route.
+    storyId: z.string().cuid().nullable().optional(),
     // The desk's note for the photographer and reporter (Ryan, Dec 2), separate
     // from the requester's notes. Trimmed; the route stores blank as null.
     deskNote: z.string().trim().max(DESK_NOTE_MAX, `The desk note must be ${DESK_NOTE_MAX.toLocaleString("en-US")} characters or fewer`).nullable().optional(),

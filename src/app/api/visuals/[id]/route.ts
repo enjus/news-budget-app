@@ -12,11 +12,11 @@ import {
   canBeAssigned,
   canBeRequestEditor,
   canTransition,
-  isAttachableStatus,
   visualPatchGuard,
   isTerminalStatus,
   linksFromInput,
   normalizeDeskNote,
+  storyChange,
   VISUAL_STATUS_LABELS,
   type VisualAction,
   type VisualStatus,
@@ -222,18 +222,14 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    // Attach to a story, or move to another one. No detaching: the schema
-    // rejects null. Sending the story it's already on is a no-op.
-    const attaching = input.storyId !== undefined && input.storyId !== existing.storyId;
-    if (attaching) {
-      const statusAfter = transitioning ? nextStatus! : existing.status;
-      if (!isAttachableStatus(existing.status) || !isAttachableStatus(statusAfter)) {
-        return NextResponse.json(
-          { error: "A declined or canceled request can't be attached to a story" },
-          { status: 409 }
-        );
-      }
+    // Attach to a story, move it to another, or unattach it (storyId: null).
+    // Sending the story it's already on, or null when it has none, is a no-op.
+    // All three are the "attach" action, with the same status rules.
+    const change = storyChange(existing, input.storyId, transitioning ? nextStatus! : existing.status);
+    if (change.kind === "refused") {
+      return NextResponse.json({ error: change.error }, { status: 409 });
     }
+    const attaching = change.kind !== "none";
 
     // Permissions: every action the payload implies must be allowed.
     const actor = { role: session.user.appRole, personId: session.user.personId ?? null };
@@ -279,9 +275,10 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       }
     }
 
-    if (attaching) {
+    // Only a target story is checked; unattaching from a shelved story is fine.
+    if (change.kind === "attach" || change.kind === "move") {
       const story = await prisma.story.findUnique({
-        where: { id: input.storyId! },
+        where: { id: change.storyId },
         select: { status: true },
       });
       if (!story) {
@@ -313,10 +310,21 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     }
     if (input.eventDateTime !== undefined) data.eventDateTime = input.eventDateTime ? new Date(input.eventDateTime) : null;
     if (input.deadline !== undefined) data.deadline = input.deadline ? new Date(input.deadline) : null;
-    if (attaching) data.storyId = input.storyId;
+    // The race guard (visualPatchGuard) pins the story we validated against, so
+    // an unattach racing a move loses with a 409, like two racing moves.
+    if (change.kind === "attach" || change.kind === "move") data.storyId = change.storyId;
+    if (change.kind === "unattach") data.storyId = null;
     if (releasing) data.personId = null;
     if (transitioning) data.status = nextStatus;
     if (nextStatus === "DECLINED") data.declineReason = input.declineReason!.trim();
+
+    // Nothing to write (e.g. the story it's already on, or storyId: null on a
+    // request with no story): return the row as is. An empty updateMany matches
+    // no rows, which would read as a lost race and give a misleading 409.
+    if (Object.keys(data).length === 0) {
+      const unchanged = await prisma.visual.findUnique({ where: { id }, include: patchInclude });
+      return NextResponse.json(unchanged);
+    }
 
     // Guard on the status, assignee and story we validated against, so two racing
     // claims, transitions, reassignments or attaches can't both win (the loser gets 409).

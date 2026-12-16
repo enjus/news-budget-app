@@ -21,6 +21,7 @@ import {
   canBeAssigned,
   canBeRequestEditor,
   defaultRequestEditorId,
+  storyChange,
   normalizeDeskNote,
   DESK_NOTE_MAX,
   visualRequestCreateData,
@@ -324,6 +325,70 @@ describe("canActOnVisual", () => {
         expect(canActOnVisual(actor("ADMIN"), visual(status, { requestedById: ME, personId: ME }), "attach"), status).toBe(false)
       }
     })
+  })
+})
+
+describe("storyChange (attach, move, unattach)", () => {
+  const LIVE = ["REQUESTED", "ASSIGNED", "IN_PROGRESS", "DELIVERED"]
+
+  it("is a no-op when storyId is absent, the same story, or null on a request with no story", () => {
+    expect(storyChange({ status: "ASSIGNED", storyId: "s1" }, undefined)).toEqual({ kind: "none" })
+    expect(storyChange({ status: "ASSIGNED", storyId: "s1" }, "s1")).toEqual({ kind: "none" })
+    expect(storyChange({ status: "ASSIGNED", storyId: null }, null)).toEqual({ kind: "none" })
+    // A no-op isn't refused even on a dead request.
+    expect(storyChange({ status: "CANCELED", storyId: "s1" }, "s1")).toEqual({ kind: "none" })
+    expect(storyChange({ status: "CANCELED", storyId: null }, null)).toEqual({ kind: "none" })
+  })
+
+  it("attaches a standalone request, moves an attached one, and unattaches with null on every live status", () => {
+    for (const status of LIVE) {
+      expect(storyChange({ status, storyId: null }, "s2"), status).toEqual({ kind: "attach", storyId: "s2" })
+      expect(storyChange({ status, storyId: "s1" }, "s2"), status).toEqual({ kind: "move", storyId: "s2" })
+      expect(storyChange({ status, storyId: "s1" }, null), status).toEqual({ kind: "unattach" })
+    }
+  })
+
+  it("refuses all three on a declined or canceled request, with an unattach-specific message", () => {
+    for (const status of ["DECLINED", "CANCELED"]) {
+      expect(storyChange({ status, storyId: "s1" }, null)).toEqual({
+        kind: "refused",
+        error: "A declined or canceled request can't be unattached from its story",
+      })
+      expect(storyChange({ status, storyId: "s1" }, "s2")).toMatchObject({ kind: "refused" })
+      expect(storyChange({ status, storyId: null }, "s2")).toEqual({
+        kind: "refused",
+        error: "A declined or canceled request can't be attached to a story",
+      })
+    }
+  })
+
+  it("checks the status after the same PATCH too: declining while unattaching is refused", () => {
+    expect(storyChange({ status: "ASSIGNED", storyId: "s1" }, null, "DECLINED")).toMatchObject({ kind: "refused" })
+    expect(storyChange({ status: "IN_PROGRESS", storyId: "s1" }, null, "DELIVERED")).toEqual({ kind: "unattach" })
+  })
+
+  // The route requires canActOnVisual(…, "attach") for any change storyChange()
+  // doesn't call "none", so unattach is allowed exactly where attach is.
+  it("is allowed for the attach-permitted (requester, assignee, elevated) and refused for everyone else", () => {
+    const REQ = "person-req"
+    const SHOOT = "person-shoot"
+    const row = (status: string) => ({ status, personId: SHOOT, requestedById: REQ, storyId: "s1" })
+    const actors: Array<[string, VisualActor, boolean]> = [
+      ["requester", { role: "PRODUCER", personId: REQ }, true],
+      ["assignee", { role: "PRODUCER", personId: SHOOT }, true],
+      ["desk", { role: "SUPERVISOR", personId: "person-desk" }, true],
+      ["admin", { role: "ADMIN", personId: null }, true],
+      ["stranger", { role: "PRODUCER", personId: "person-x" }, false],
+      ["unlinked producer", { role: "PRODUCER", personId: null }, false],
+      ["viewer requester", { role: "VIEWER", personId: REQ }, false],
+    ]
+    for (const status of [...LIVE, "DECLINED", "CANCELED"]) {
+      const change = storyChange(row(status), null)
+      for (const [who, actor, permitted] of actors) {
+        const allowed = change.kind === "unattach" && canActOnVisual(actor, row(status), "attach")
+        expect(allowed, `${who} ${status}`).toBe(permitted && LIVE.includes(status))
+      }
+    }
   })
 })
 

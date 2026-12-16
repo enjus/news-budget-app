@@ -15,7 +15,7 @@ export type VisualAction =
   | "decline"
   | "cancel"
   | "delete"
-  | "attach"   // set or change storyId (attach a request to a story, or move it)
+  | "attach"   // set, change or clear storyId (attach a request to a story, move it, or unattach it)
   | "release"  // ASSIGNED → REQUESTED: the assignee hands it back to the queue
   | "deskNote" // set or edit the desk note (Ryan, Dec 2): the desk or the assignee, until finished
 
@@ -118,6 +118,43 @@ export function visualPatchGuard(existing: { id: string; status: string; personI
   return { id: existing.id, status: existing.status, personId: existing.personId, storyId: existing.storyId }
 }
 
+/** What a PATCH's `storyId` does to a request: nothing, attach, move, unattach, or a refusal. */
+export type StoryChange =
+  | { kind: "none" }
+  | { kind: "attach" | "move"; storyId: string }
+  | { kind: "unattach" }
+  | { kind: "refused"; error: string }
+
+/**
+ * Reads a PATCH's `storyId` against the row: undefined or the story it's
+ * already on is "none"; a story id is "attach" (from standalone) or "move";
+ * null on an attached request is "unattach" (Dec 16, reversing slice 3
+ * decision 4: a request put on the wrong story had nowhere to go when the
+ * right story didn't exist yet). All three need the "attach" permission and
+ * an attachable status before and after the same PATCH, so declined and
+ * canceled requests can neither go on a story nor come off one. The caller
+ * still checks canActOnVisual(…, "attach") and, for attach/move, that the
+ * target story exists and isn't shelved.
+ */
+export function storyChange(
+  existing: { status: string; storyId: string | null },
+  storyId: string | null | undefined,
+  statusAfter: string = existing.status,
+): StoryChange {
+  if (storyId === undefined || storyId === existing.storyId) return { kind: "none" }
+  const kind = storyId === null ? "unattach" : existing.storyId ? "move" : "attach"
+  if (!isAttachableStatus(existing.status) || !isAttachableStatus(statusAfter)) {
+    return {
+      kind: "refused",
+      error:
+        kind === "unattach"
+          ? "A declined or canceled request can't be unattached from its story"
+          : "A declined or canceled request can't be attached to a story",
+    }
+  }
+  return storyId === null ? { kind: "unattach" } : { kind: kind as "attach" | "move", storyId }
+}
+
 /** The action buttons a request's page can show, in display order. */
 export type VisualButton =
   | "assign"   // Assign (REQUESTED) or Reassign (ASSIGNED): the person picker, elevated only
@@ -129,7 +166,7 @@ export type VisualButton =
   | "cancel"
   | "edit"
   | "deskNote" // Add / Edit desk note
-  | "attach"   // Attach to story, or Move to another story when it has one
+  | "attach"   // Attach to story, or Change story (move or unattach) when it has one
   | "delete"
 
 /**

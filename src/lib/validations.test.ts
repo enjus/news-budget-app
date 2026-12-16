@@ -220,9 +220,10 @@ describe("updateVisualSchema", () => {
     expect(updateVisualSchema.parse({ notes: "x" })).not.toHaveProperty("storyId")
   })
 
-  it("rejects a null story id (no detaching) and a non-cuid one", () => {
-    expect(updateVisualSchema.safeParse({ storyId: null }).success).toBe(false)
+  it("takes a null story id to unattach (Dec 16, reversing slice 3 decision 4), and rejects a non-cuid one", () => {
+    expect(updateVisualSchema.parse({ storyId: null })).toEqual({ storyId: null })
     expect(updateVisualSchema.safeParse({ storyId: "not a cuid" }).success).toBe(false)
+    expect(updateVisualSchema.safeParse({ storyId: "" }).success).toBe(false)
   })
 
   it("leaves unsent fields out, including priority and dataUrl", () => {
