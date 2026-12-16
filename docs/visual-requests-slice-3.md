@@ -54,7 +54,7 @@ The slice 1 table stands (`canActOnVisual`, `canTransition`). Two additions, bot
 | Cancel request | `cancel` allowed and → CANCELED legal |
 | Edit details | `update` allowed and status not terminal |
 | Add / Edit desk note | `deskNote` allowed: elevated role or the current assignee, status not terminal (added Dec 2; see §5) |
-| Attach / Move to story | `attach` allowed (rules above) |
+| Attach to story / Change story | `attach` allowed (rules above); Change story also offers unattach (Dec 16) |
 | Delete | `delete` allowed (admin, terminal only) |
 
 The UI shows exactly what the server would allow, the same way the slice 1 remove button already does. The server still checks every action itself.
@@ -107,10 +107,10 @@ Any signed-in user. The full row: everything above plus `notes`, `dataUrl`, the 
 - On DECLINED / CANCELED: 409 "A declined or canceled request can't be attached to a story".
 - Actor must pass `canActOnVisual(..., "attach")`, else 403.
 - Target story must exist (404 "Story not found") and not be SHELVED (400). Drafts and pitches are allowed: anyone who can write content can already see them.
-- Moving from one story to another is allowed. **Detaching back to no story (`storyId: null`) is not** in this slice (see decision 4).
+- Moving from one story to another is allowed. **Unattaching (`storyId: null`) is allowed too, since Dec 16** (decision 4, reversed): same `attach` permission and statuses; on DECLINED/CANCELED the 409 reads "A declined or canceled request can't be unattached from its story". Unattaching from a shelved story is fine (only a *target* story is checked), and `null` on a request with no story is a no-op: a PATCH that leaves nothing to write returns the row with a 200 instead of writing (an empty `updateMany` matches no rows, which used to come back as a misleading "changed by someone else" 409, e.g. when re-sending the story it's already on). The rules are the pure `storyChange()` in `visual-requests.ts`.
 - The existing `updateMany` race guard adds `storyId: existing.storyId` to its `where`, so two people attaching at once can't both win.
 
-Attaching sends no email.
+Attaching, moving and unattaching send no email.
 
 ### Unchanged
 
@@ -148,7 +148,7 @@ Empty states: "No open requests." / "No requests match these filters."
 
 ### Attach to story
 
-A "Attach to story" (or "Move to another story") button opens a story picker: a search box over `GET /api/search`, stories only. That endpoint already excludes shelved stories and includes pitches, and returns `id, slug, budgetLine, status`. Choosing one PATCHes `storyId`. After that, the visual shows in the story's Visuals section and its card indicators like any other, and a DELIVERED one becomes a credit through the existing CREDITED rules. No reader changes are needed.
+An "Attach to story" (or, when the request is on a story, "Change story"; renamed from "Move to another story" Dec 16) button opens a story picker: a search box over `GET /api/search`, stories only. That endpoint already excludes shelved stories and includes pitches, and returns `id, slug, budgetLine, status`. Choosing one PATCHes `storyId`. When the request is on a story, the picker's first option is **"No story (unattach)"**, which opens an inline confirmation naming the current story's slug ("Unattach this request from SLUG?"); confirming PATCHes `storyId: null`, and the request becomes unplaced with its status and assignee unchanged (added Dec 16). After that, the visual shows in the story's Visuals section and its card indicators like any other, and a DELIVERED one becomes a credit through the existing CREDITED rules. No reader changes are needed.
 
 ### Story page link
 
@@ -235,6 +235,7 @@ A new section in `src/lib/nav.ts`:
 2. **Requester emails.** Issue #23 r2 resolved that the requester is emailed on **decline** (with the reason) and on **delivery**; the Nov 16 decision moved "requester confirmations" to slice 4. Proposed default: **pull decline and delivered into this slice**, keep the on-filing confirmation in slice 4. A standalone request has no story page for the requester to watch, and a silent decline leaves them thinking coverage is arranged. Rules: fire-and-forget from the PATCH route after the transition commits; requester only, through `notifiableEmail()`; skipped when the requester made the change themselves; links to the request page. Adds one stage.
 3. **Who sees the nav item.** Proposed default: content creators when the flag is on, as in section 7. Alternative: elevated roles only, with requesters using the story page.
 4. **Detach.** Proposed default: attach and move only, no detach to "no story". Detach adds a state change nobody has asked for; a request filed on the wrong story can be moved. Story delete already unplaces work that needs it.
+   **Reversed Dec 16:** a request was attached to the wrong story and the right story didn't exist yet, so Move had nowhere to go. `PATCH` now accepts `storyId: null` to unattach, with the `attach` permission and statuses, the same race guard, and no email; the picker offers "No story (unattach)" with a confirmation. See §2 and §4.
 5. **Desk email link.** Proposed default: every desk email links to the request page, and story requests also link to the story. Alternative: keep story requests linking to the story only.
 6. **Story-side "Attach existing"** (issue §4: a picker in `VisualSection` over unplaced DELIVERED visuals). Proposed default: **defer**. Attaching from the request page plus the dashboard's Unplaced filter covers the need, and the issue's version only allowed DELIVERED, while standalone requests need attaching at any live status.
 7. **`/me`.** Issue §8 folds "my requests" into `/me`. Proposed default: **defer**; the dashboard's "Assigned to me" and "Filed by me" filters cover it for go-live. `/me` and person pages still list only credits (PLANNED, DELIVERED on a story), as now.

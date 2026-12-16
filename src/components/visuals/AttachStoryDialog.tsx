@@ -1,7 +1,8 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { Loader2 } from "lucide-react"
+import { Loader2, Unlink } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { apiPath } from "@/lib/api-path"
@@ -12,22 +13,33 @@ interface AttachStoryDialogProps {
   onOpenChange: (open: boolean) => void
   /** The story the request is on now, left out of the results; null when unplaced. */
   currentStoryId: string | null
-  /** Resolves when the PATCH finishes; the dialog closes on true. */
-  onPick: (story: { id: string; slug: string }) => Promise<boolean>
+  /** That story's slug, named in the unattach confirmation. */
+  currentStorySlug?: string | null
+  /**
+   * Resolves when the PATCH finishes; the dialog closes on true. `null` means
+   * "No story (unattach)", offered only when the request is on a story.
+   */
+  onPick: (story: { id: string; slug: string } | null) => Promise<boolean>
 }
 
+const UNATTACH = "__unattach__"
+
 /**
- * Story picker for "Attach to story" / "Move to another story": a search box
+ * Story picker for "Attach to story" / "Change story": when the
+ * request is on a story, a first option "No story (unattach)" with an inline
+ * confirmation naming that story (Dec 16: for a request put on the wrong
+ * story when the right one doesn't exist yet). Then a search box
  * over GET /api/search, stories only. That endpoint already leaves out shelved
  * stories (the PATCH refuses them too) and includes pitches, and only covers
  * the ±90-day window around today plus TBD, like the global search.
  */
-export function AttachStoryDialog({ open, onOpenChange, currentStoryId, onPick }: AttachStoryDialogProps) {
+export function AttachStoryDialog({ open, onOpenChange, currentStoryId, currentStorySlug, onPick }: AttachStoryDialogProps) {
   const [query, setQuery] = useState("")
   const [debounced, setDebounced] = useState("")
   const [results, setResults] = useState<SearchResult[]>([])
   const [loading, setLoading] = useState(false)
   const [picking, setPicking] = useState<string | null>(null)
+  const [confirmUnattach, setConfirmUnattach] = useState(false)
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(query.trim()), 250)
@@ -62,6 +74,7 @@ export function AttachStoryDialog({ open, onOpenChange, currentStoryId, onPick }
       setQuery("")
       setDebounced("")
       setResults([])
+      setConfirmUnattach(false)
     }
     onOpenChange(next)
   }
@@ -75,12 +88,25 @@ export function AttachStoryDialog({ open, onOpenChange, currentStoryId, onPick }
     }
   }
 
+  async function unattach() {
+    setPicking(UNATTACH)
+    try {
+      if (await onPick(null)) handleOpenChange(false)
+    } finally {
+      setPicking(null)
+    }
+  }
+
+  const storyName = currentStorySlug || "its story"
+
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{currentStoryId ? "Move to another story" : "Attach to a story"}</DialogTitle>
-          <DialogDescription>Search by slug or budget line.</DialogDescription>
+          <DialogTitle>{currentStoryId ? "Change story" : "Attach to a story"}</DialogTitle>
+          <DialogDescription>
+            {currentStoryId ? "Search by slug or budget line, or take it off its story." : "Search by slug or budget line."}
+          </DialogDescription>
         </DialogHeader>
 
         <Input
@@ -92,6 +118,34 @@ export function AttachStoryDialog({ open, onOpenChange, currentStoryId, onPick }
         />
 
         <div className="max-h-72 space-y-1 overflow-y-auto">
+          {currentStoryId &&
+            (confirmUnattach ? (
+              <div role="group" aria-label="Confirm unattach" className="space-y-2 rounded-md border px-3 py-2">
+                <p className="text-sm">
+                  Unattach this request from <span className="font-medium">{storyName}</span>? It keeps its status and
+                  assignee, and won&apos;t be on any story until it&apos;s attached again.
+                </p>
+                <div className="flex gap-2">
+                  <Button size="sm" variant="destructive" disabled={picking !== null} onClick={unattach}>
+                    {picking === UNATTACH && <Loader2 className="size-3 animate-spin" />}
+                    Unattach
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={picking !== null} onClick={() => setConfirmUnattach(false)}>
+                    Keep it on {storyName}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={picking !== null}
+                onClick={() => setConfirmUnattach(true)}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted disabled:opacity-50"
+              >
+                <Unlink className="size-4 shrink-0 text-muted-foreground" />
+                <span className="text-sm font-medium">No story (unattach)</span>
+              </button>
+            ))}
           {!shouldSearch ? (
             <p className="px-1 py-2 text-sm text-muted-foreground">Type at least two characters.</p>
           ) : loading && stories.length === 0 ? (
