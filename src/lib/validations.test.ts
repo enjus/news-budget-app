@@ -257,3 +257,111 @@ describe("updateVisualSchema", () => {
     expect(updateVisualSchema.parse({ personId: null })).toEqual({ personId: null })
   })
 })
+
+// ─── Video edit requests (docs/video-edit-requests.md) ─────────────────────────
+
+describe("requestVisualSchema: Video edit", () => {
+  const video = {
+    status: "REQUESTED",
+    type: "VIDEO",
+    videoHeadline: "  Rally at the Capitol  ",
+    videoDescription: "Crowd in Salem",
+    videoShotByRequester: true,
+    videoWithStory: true,
+    videoEvergreen: false,
+    footageUrl: " HTTPS://Example.sharepoint.com/sites/x/FOOTAGE ",
+  }
+  // Loosely typed: "footage" is a problem key (the at-least-one-source rule), not a schema field.
+  const fieldErrors = (body: Record<string, unknown>): Record<string, string[] | undefined> => {
+    const r = requestVisualSchema.safeParse(body)
+    return r.success ? {} : r.error.flatten().fieldErrors
+  }
+
+  it("accepts a Video edit with no description, storing it as null (decision 2, Dec 22)", () => {
+    for (const description of [undefined, null, "", "   "]) {
+      const r = requestVisualSchema.safeParse({ ...video, description })
+      expect(r.success, JSON.stringify(description)).toBe(true)
+    }
+    // A blank description parses to "" here; visualRequestCreateData stores it as null.
+    expect(requestVisualSchema.parse({ ...video, description: "  " }).description).toBe("")
+  })
+
+  it("still rejects a photo request with no description, on the description field", () => {
+    const errors = fieldErrors({ status: "REQUESTED", type: "PHOTO" })
+    expect(errors.description).toEqual(["Describe what you need"])
+  })
+
+  it("trims the text fields and normalizes the links", () => {
+    const parsed = requestVisualSchema.parse(video)
+    expect(parsed.videoHeadline).toBe("Rally at the Capitol")
+    expect(parsed.footageUrl).toBe("https://example.sharepoint.com/sites/x/FOOTAGE")
+  })
+
+  it("puts each Video edit problem on its own field", () => {
+    const errors = fieldErrors({ status: "REQUESTED", type: "VIDEO" })
+    expect(Object.keys(errors).sort()).toEqual(
+      ["footage", "videoDescription", "videoEvergreen", "videoHeadline", "videoShotByRequester", "videoWithStory"].sort(),
+    )
+  })
+
+  it("enforces the No branch: credit and the permission checkbox", () => {
+    const errors = fieldErrors({ ...video, videoShotByRequester: false, videoPermission: false })
+    expect(errors.videoCredit).toEqual(["Say who to credit for the video"])
+    expect(errors.videoPermission).toEqual(["Confirm that you have written permission to use this video"])
+    const ok = requestVisualSchema.safeParse({ ...video, videoShotByRequester: false, videoCredit: "KOIN 6", videoPermission: true })
+    expect(ok.success).toBe(true)
+  })
+
+  it("rejects non-https video and footage links at the field", () => {
+    expect(fieldErrors({ ...video, footageUrl: "http://example.com/f" }).footageUrl).toEqual(["Link must start with https://"])
+    const errors = fieldErrors({ ...video, videoShotByRequester: false, videoCredit: "X", videoPermission: true, videoSourceUrl: "javascript:alert(1)" })
+    expect(errors.videoSourceUrl).toEqual(["Link must start with https://"])
+  })
+
+  it("caps the headline at 100 characters", () => {
+    expect(fieldErrors({ ...video, videoHeadline: "x".repeat(101) }).videoHeadline).toContain(
+      "The suggested headline must be 100 characters or fewer",
+    )
+    expect(requestVisualSchema.safeParse({ ...video, videoHeadline: "x".repeat(100) }).success).toBe(true)
+  })
+
+  it("refuses filesQueued until footage uploads ship, and doesn't count it as footage", () => {
+    const errors = fieldErrors({ ...video, footageUrl: null, filesQueued: true })
+    expect(errors.filesQueued).toEqual(["Footage uploads aren't available yet"])
+    expect(errors.footage).toBeTruthy()
+    expect(requestVisualSchema.safeParse({ ...video, filesQueued: false }).success).toBe(true)
+  })
+
+  it("ignores video fields on other types (the create mapping stores them as null)", () => {
+    const r = requestVisualSchema.safeParse({ status: "REQUESTED", type: "PHOTO", description: "Portrait", videoShotByRequester: false })
+    expect(r.success).toBe(true)
+  })
+})
+
+describe("updateVisualSchema: Video edit fields and the delivery link", () => {
+  it("takes video fields as optional edits, leaving unsent ones out", () => {
+    expect(updateVisualSchema.parse({ videoHeadline: " New " })).toEqual({ videoHeadline: "New" })
+    expect(updateVisualSchema.parse({ footageUrl: "" })).toEqual({ footageUrl: null })
+    expect(updateVisualSchema.parse({ notes: "x" })).not.toHaveProperty("videoHeadline")
+  })
+
+  it("takes a finished-work link with DELIVERED, https only, blank as null", () => {
+    expect(updateVisualSchema.parse({ status: "DELIVERED", deliveredUrl: " HTTPS://YouTube.com/watch?v=1 " })).toEqual({
+      status: "DELIVERED",
+      deliveredUrl: "https://youtube.com/watch?v=1",
+    })
+    expect(updateVisualSchema.parse({ status: "DELIVERED", deliveredUrl: "" }).deliveredUrl).toBeNull()
+    expect(updateVisualSchema.safeParse({ status: "DELIVERED", deliveredUrl: "http://example.com" }).success).toBe(false)
+  })
+
+  it("accepts the link alone (the route checks the row is DELIVERED) but not with another status", () => {
+    expect(updateVisualSchema.safeParse({ deliveredUrl: "https://example.com/done" }).success).toBe(true)
+    const r = updateVisualSchema.safeParse({ status: "IN_PROGRESS", deliveredUrl: "https://example.com/done" })
+    expect(r.success).toBe(false)
+    if (!r.success) expect(r.error.flatten().fieldErrors.deliveredUrl).toEqual(["A finished-work link can only be set when delivering"])
+  })
+
+  it("never offers filesQueued on a PATCH", () => {
+    expect(updateVisualSchema.parse({ filesQueued: true })).not.toHaveProperty("filesQueued")
+  })
+})

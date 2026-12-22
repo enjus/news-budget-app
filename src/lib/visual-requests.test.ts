@@ -37,7 +37,17 @@ import {
   type VisualActor,
   type VisualButton,
   type VisualPermissionTarget,
+  videoEditProblems,
+  videoEditColumns,
+  requestDisplayName,
+  deliveredLinkLabel,
+  deliveredLinkRowLabel,
+  VIDEO_HEADLINE_MAX,
+  VIDEO_DESCRIPTION_MAX,
+  VIDEO_CREDIT_MAX,
+  type VideoEditInput,
 } from "./visual-requests"
+import { REQUEST_TYPE_LABELS, VISUAL_TYPE_LABELS, visualTypeLabel } from "./visual-types"
 
 describe("status sets", () => {
   it("lists every status exactly once", () => {
@@ -479,7 +489,7 @@ describe("availableVisualActions", () => {
     expect(show(desk, "REQUESTED")).toEqual(["assign", "claim", "decline", "edit", "deskNote", "attach"])
     expect(show(desk, "ASSIGNED")).toEqual(["assign", "start", "decline", "edit", "deskNote", "attach"])
     expect(show(desk, "IN_PROGRESS")).toEqual(["deliver", "edit", "deskNote", "attach"])
-    expect(show(desk, "DELIVERED")).toEqual(["attach"])
+    expect(show(desk, "DELIVERED")).toEqual(["deliveredLink", "attach"])
     expect(show(desk, "DECLINED")).toEqual([])
     expect(show(desk, "CANCELED")).toEqual([])
   })
@@ -487,7 +497,7 @@ describe("availableVisualActions", () => {
   it("gives an admin cancel and delete on top", () => {
     expect(show(admin, "REQUESTED")).toEqual(["assign", "claim", "decline", "cancel", "edit", "deskNote", "attach"])
     expect(show(admin, "IN_PROGRESS")).toEqual(["deliver", "cancel", "edit", "deskNote", "attach"])
-    expect(show(admin, "DELIVERED")).toEqual(["attach", "delete"])
+    expect(show(admin, "DELIVERED")).toEqual(["deliveredLink", "attach", "delete"])
     expect(show(admin, "DECLINED")).toEqual(["delete"])
     expect(show(admin, "CANCELED")).toEqual(["delete"])
   })
@@ -495,7 +505,7 @@ describe("availableVisualActions", () => {
   it("lets the assignee start, release, edit the desk note and attach, but not reassign, decline, cancel or edit", () => {
     expect(show(shooter, "ASSIGNED")).toEqual(["start", "release", "deskNote", "attach"])
     expect(show(shooter, "IN_PROGRESS")).toEqual(["deliver", "deskNote", "attach"])
-    expect(show(shooter, "DELIVERED")).toEqual(["attach"])
+    expect(show(shooter, "DELIVERED")).toEqual(["deliveredLink", "attach"])
   })
 
   it("lets the requester cancel, edit and attach while the request is live", () => {
@@ -528,7 +538,8 @@ describe("availableVisualActions", () => {
   it("only offers buttons the permission and transition rules both allow", () => {
     const actions: Record<VisualButton, VisualAction> = {
       assign: "assign", claim: "assign", start: "advance", deliver: "advance", release: "release",
-      decline: "decline", cancel: "cancel", edit: "update", deskNote: "deskNote", attach: "attach", delete: "delete",
+      decline: "decline", cancel: "cancel", edit: "update", deskNote: "deskNote", deliveredLink: "deliveredLink",
+      attach: "attach", delete: "delete",
     }
     for (const actor of [desk, admin, shooter, reporter, stranger]) {
       for (const status of REQUEST_STATUSES) {
@@ -584,6 +595,15 @@ describe("visualRequestCreateData", () => {
       notes: null,
       links: ["https://example.com/sheet", "https://example.com/folder"],
       editorId: null,
+      videoHeadline: null,
+      videoDescription: null,
+      videoShotByRequester: null,
+      videoCredit: null,
+      videoSourceUrl: null,
+      videoPermission: null,
+      videoWithStory: null,
+      videoEvergreen: null,
+      footageUrl: null,
     })
   })
 
@@ -859,5 +879,294 @@ describe("linksFromInput", () => {
 
   it("is undefined when neither was sent, so a PATCH leaves links alone", () => {
     expect(linksFromInput({})).toBeUndefined()
+  })
+})
+
+// ─── Video edit requests (docs/video-edit-requests.md) ─────────────────────────
+
+describe("visualTypeLabel", () => {
+  it("calls a VIDEO request a Video edit but keeps a PLANNED credit as Video", () => {
+    expect(visualTypeLabel("VIDEO", "PLANNED")).toBe("Video")
+    for (const status of REQUEST_STATUSES) expect(visualTypeLabel("VIDEO", status), status).toBe("Video edit")
+    expect(visualTypeLabel("VIDEO")).toBe("Video edit")
+  })
+
+  it("leaves the other types alone and passes unknown types through", () => {
+    for (const t of ["PHOTO", "GRAPHIC", "MAP"] as const) {
+      expect(visualTypeLabel(t, "PLANNED")).toBe(VISUAL_TYPE_LABELS[t])
+      expect(visualTypeLabel(t, "REQUESTED")).toBe(REQUEST_TYPE_LABELS[t])
+      expect(REQUEST_TYPE_LABELS[t]).toBe(VISUAL_TYPE_LABELS[t])
+    }
+    expect(visualTypeLabel("HOLOGRAM", "REQUESTED")).toBe("HOLOGRAM")
+  })
+})
+
+describe("videoEditProblems", () => {
+  // A complete Video edit the requester shot, with a footage folder.
+  const shot: VideoEditInput = {
+    type: "VIDEO",
+    description: null,
+    videoHeadline: "Rally at the Capitol",
+    videoDescription: "Hundreds gathered in Salem on Tuesday.",
+    videoShotByRequester: true,
+    videoWithStory: true,
+    videoEvergreen: false,
+    footageUrl: "https://example.sharepoint.com/sites/x/FOOTAGE",
+  }
+  // A complete Video edit someone else shot, found online.
+  const notShot: VideoEditInput = {
+    ...shot,
+    footageUrl: null,
+    videoShotByRequester: false,
+    videoCredit: "Courtesy of KOIN 6",
+    videoSourceUrl: "https://www.youtube.com/watch?v=abc",
+    videoPermission: true,
+  }
+  const fields = (v: VideoEditInput) => videoEditProblems(v).map((p) => p.field)
+
+  it("accepts a complete request either way", () => {
+    expect(videoEditProblems(shot)).toEqual([])
+    expect(videoEditProblems(notShot)).toEqual([])
+  })
+
+  it("doesn't require 'What do you need?' on a Video edit, but does on every other type", () => {
+    expect(fields({ ...shot, description: undefined })).toEqual([])
+    expect(fields({ ...shot, description: "  " })).toEqual([])
+    for (const type of ["PHOTO", "GRAPHIC", "MAP"]) {
+      for (const description of [undefined, null, "", "   "]) {
+        expect(videoEditProblems({ type, description }), `${type} ${JSON.stringify(description)}`).toEqual([
+          { field: "description", message: "Describe what you need" },
+        ])
+      }
+      expect(videoEditProblems({ type, description: "Portrait" })).toEqual([])
+    }
+  })
+
+  it("ignores every video field on other types", () => {
+    expect(videoEditProblems({ type: "PHOTO", description: "Portrait", videoShotByRequester: false, videoSourceUrl: "javascript:x" })).toEqual([])
+  })
+
+  it("requires the headline, description and the three yes/no answers", () => {
+    expect(fields({ type: "VIDEO", footageUrl: shot.footageUrl })).toEqual([
+      "videoHeadline",
+      "videoDescription",
+      "videoShotByRequester",
+      "videoWithStory",
+      "videoEvergreen",
+    ])
+    expect(fields({ ...shot, videoHeadline: "   ", videoDescription: "\n" })).toEqual(["videoHeadline", "videoDescription"])
+    // false is an answer; only null/undefined is missing.
+    expect(fields({ ...shot, videoWithStory: false, videoEvergreen: false })).toEqual([])
+    expect(fields({ ...shot, videoWithStory: null })).toEqual(["videoWithStory"])
+  })
+
+  it("caps the headline at 100 and the description at 5,000, counting trimmed text", () => {
+    expect(fields({ ...shot, videoHeadline: "x".repeat(VIDEO_HEADLINE_MAX) })).toEqual([])
+    expect(fields({ ...shot, videoHeadline: ` ${"x".repeat(VIDEO_HEADLINE_MAX)} ` })).toEqual([])
+    expect(videoEditProblems({ ...shot, videoHeadline: "x".repeat(VIDEO_HEADLINE_MAX + 1) })).toEqual([
+      { field: "videoHeadline", message: "The suggested headline must be 100 characters or fewer" },
+    ])
+    expect(fields({ ...shot, videoDescription: "x".repeat(VIDEO_DESCRIPTION_MAX) })).toEqual([])
+    expect(videoEditProblems({ ...shot, videoDescription: "x".repeat(VIDEO_DESCRIPTION_MAX + 1) })).toEqual([
+      { field: "videoDescription", message: "The suggested description must be 5,000 characters or fewer" },
+    ])
+  })
+
+  describe("not shot by the requester (the No branch)", () => {
+    it("requires who to credit", () => {
+      for (const videoCredit of [undefined, null, "", "  "]) {
+        expect(fields({ ...notShot, videoCredit }), JSON.stringify(videoCredit)).toEqual(["videoCredit"])
+      }
+      expect(fields({ ...notShot, videoCredit: "x".repeat(VIDEO_CREDIT_MAX) })).toEqual([])
+      expect(fields({ ...notShot, videoCredit: "x".repeat(VIDEO_CREDIT_MAX + 1) })).toEqual(["videoCredit"])
+    })
+
+    it("requires the written-permission box to be checked: false and missing are both refused", () => {
+      for (const videoPermission of [false, null, undefined]) {
+        expect(videoEditProblems({ ...notShot, videoPermission }), String(videoPermission)).toEqual([
+          { field: "videoPermission", message: "Confirm that you have written permission to use this video" },
+        ])
+      }
+    })
+
+    it("makes the online link optional, but https only when given", () => {
+      expect(fields({ ...notShot, videoSourceUrl: null, footageUrl: shot.footageUrl })).toEqual([])
+      for (const bad of ["http://youtube.com/x", "javascript:alert(1)", "youtube.com/x"]) {
+        expect(fields({ ...notShot, videoSourceUrl: bad, footageUrl: shot.footageUrl }), bad).toEqual(["videoSourceUrl"])
+      }
+    })
+
+    it("reports everything missing at once", () => {
+      expect(fields({ ...notShot, videoCredit: null, videoSourceUrl: null, videoPermission: false })).toEqual([
+        "videoCredit",
+        "videoPermission",
+        "footage",
+      ])
+    })
+  })
+
+  it("doesn't ask for the No-branch fields when the requester shot it", () => {
+    expect(fields({ ...shot, videoCredit: null, videoPermission: false, videoSourceUrl: "javascript:x" })).toEqual([])
+  })
+
+  describe("footage: at least one source", () => {
+    const none: VideoEditInput = { ...shot, footageUrl: null }
+
+    it("fails with none", () => {
+      expect(videoEditProblems(none)).toEqual([
+        {
+          field: "footage",
+          message: "Add footage: a footage folder link or files, or a link to where the video is online if you didn't shoot it",
+        },
+      ])
+      expect(fields({ ...none, footageUrl: "   " })).toEqual(["footage"])
+    })
+
+    it("accepts a folder link alone, files alone, or queued files alone", () => {
+      expect(fields({ ...none, footageUrl: "https://example.com/f" })).toEqual([])
+      expect(fields({ ...none, fileCount: 1 })).toEqual([])
+      expect(fields({ ...none, filesQueued: true })).toEqual([])
+      expect(fields({ ...none, fileCount: 0, filesQueued: false })).toEqual(["footage"])
+    })
+
+    it("counts the online link only when the requester didn't shoot it", () => {
+      expect(fields({ ...notShot, footageUrl: null })).toEqual([])
+      expect(fields({ ...none, videoSourceUrl: "https://www.youtube.com/watch?v=abc" })).toEqual(["footage"])
+    })
+
+    it("rejects a non-https folder link, which then doesn't count as footage", () => {
+      expect(fields({ ...none, footageUrl: "http://example.com/f" })).toEqual(["footageUrl", "footage"])
+      expect(fields({ ...none, footageUrl: "http://example.com/f", fileCount: 2 })).toEqual(["footageUrl"])
+    })
+  })
+})
+
+describe("videoEditColumns", () => {
+  const full: VideoEditInput = {
+    type: "VIDEO",
+    videoHeadline: "  Rally  ",
+    videoDescription: " Crowd in Salem ",
+    videoShotByRequester: false,
+    videoCredit: " KOIN 6 ",
+    videoSourceUrl: " HTTPS://YouTube.com/watch?v=abc ",
+    videoPermission: true,
+    videoWithStory: false,
+    videoEvergreen: true,
+    footageUrl: "",
+  }
+
+  it("stores trimmed text, normalized links and blanks as null", () => {
+    expect(videoEditColumns(full)).toEqual({
+      videoHeadline: "Rally",
+      videoDescription: "Crowd in Salem",
+      videoShotByRequester: false,
+      videoCredit: "KOIN 6",
+      videoSourceUrl: "https://youtube.com/watch?v=abc",
+      videoPermission: true,
+      videoWithStory: false,
+      videoEvergreen: true,
+      footageUrl: null,
+    })
+  })
+
+  it("clears the not-shot-by-me columns when the requester shot it", () => {
+    const c = videoEditColumns({ ...full, videoShotByRequester: true })
+    expect(c.videoShotByRequester).toBe(true)
+    expect(c.videoCredit).toBeNull()
+    expect(c.videoSourceUrl).toBeNull()
+    expect(c.videoPermission).toBeNull()
+    expect(c.videoHeadline).toBe("Rally")
+  })
+
+  it("nulls every column for other types, so changing away from Video edit clears them", () => {
+    const c = videoEditColumns({ ...full, type: "PHOTO" })
+    expect(Object.values(c).every((value) => value === null)).toBe(true)
+    expect(Object.keys(c)).toHaveLength(9)
+  })
+})
+
+describe("requestDisplayName", () => {
+  it("uses the description when there is one", () => {
+    expect(requestDisplayName({ type: "VIDEO", description: " 60-second cut ", videoHeadline: "Rally" })).toBe("60-second cut")
+    expect(requestDisplayName({ type: "PHOTO", description: "Portrait" })).toBe("Portrait")
+  })
+
+  it("falls back to a Video edit's suggested headline", () => {
+    expect(requestDisplayName({ type: "VIDEO", description: null, videoHeadline: " Rally at the Capitol " })).toBe("Rally at the Capitol")
+    expect(requestDisplayName({ type: "VIDEO", description: "  ", videoHeadline: "Rally" })).toBe("Rally")
+  })
+
+  it("never uses a headline on another type, and falls back to '<Type> request'", () => {
+    expect(requestDisplayName({ type: "PHOTO", description: "", videoHeadline: "Stale" })).toBe("Photo request")
+    expect(requestDisplayName({ type: "VIDEO", description: null, videoHeadline: null })).toBe("Video edit request")
+  })
+})
+
+describe("delivery link", () => {
+  const SHOOTER = "person-shooter"
+  const delivered = (status = "DELIVERED"): VisualPermissionTarget => ({ status, personId: SHOOTER, requestedById: "person-reporter" })
+
+  it("lets the assignee or an elevated role add or fix it, only once DELIVERED", () => {
+    const can = (actor: VisualActor, status: string) => canActOnVisual(actor, delivered(status), "deliveredLink")
+    expect(can({ role: "PRODUCER", personId: SHOOTER }, "DELIVERED")).toBe(true)
+    expect(can({ role: "SUPERVISOR", personId: "person-desk" }, "DELIVERED")).toBe(true)
+    expect(can({ role: "ADMIN", personId: null }, "DELIVERED")).toBe(true)
+    // The requester and anyone else may not.
+    expect(can({ role: "PRODUCER", personId: "person-reporter" }, "DELIVERED")).toBe(false)
+    expect(can({ role: "PRODUCER", personId: "person-stranger" }, "DELIVERED")).toBe(false)
+    expect(can({ role: "VIEWER", personId: SHOOTER }, "DELIVERED")).toBe(false)
+    // Before delivery it's part of Mark delivered; after a decline or cancel there's no finished work.
+    for (const status of ["PLANNED", "REQUESTED", "ASSIGNED", "IN_PROGRESS", "DECLINED", "CANCELED"]) {
+      expect(can({ role: "ADMIN", personId: SHOOTER }, status), status).toBe(false)
+    }
+  })
+
+  it("is labeled for a video on a Video edit", () => {
+    expect(deliveredLinkLabel("VIDEO")).toBe("YouTube or published video link")
+    expect(deliveredLinkRowLabel("VIDEO")).toBe("Published video")
+    for (const t of ["PHOTO", "GRAPHIC", "MAP"]) {
+      expect(deliveredLinkLabel(t)).toBe("Link to the finished work")
+      expect(deliveredLinkRowLabel(t)).toBe("Finished work")
+    }
+  })
+})
+
+describe("visualRequestCreateData for a Video edit", () => {
+  const video = {
+    type: "VIDEO",
+    description: "   ",
+    priority: "NORMAL",
+    videoHeadline: "Rally at the Capitol",
+    videoDescription: "Crowd in Salem",
+    videoShotByRequester: true,
+    videoCredit: "Left over from a No answer",
+    videoPermission: true,
+    videoWithStory: true,
+    videoEvergreen: false,
+    footageUrl: "https://example.com/footage",
+    filesQueued: false,
+  }
+
+  it("stores a blank description as null and maps the video columns", () => {
+    const data = visualRequestCreateData(video, "p", null)
+    expect(data.description).toBeNull()
+    expect(data.videoHeadline).toBe("Rally at the Capitol")
+    expect(data.footageUrl).toBe("https://example.com/footage")
+    expect(data.videoWithStory).toBe(true)
+    expect(data.videoEvergreen).toBe(false)
+  })
+
+  it("drops No-branch answers when the requester shot it, and never stores filesQueued", () => {
+    const data = visualRequestCreateData(video, "p", null)
+    expect(data.videoCredit).toBeNull()
+    expect(data.videoPermission).toBeNull()
+    expect(data).not.toHaveProperty("filesQueued")
+  })
+
+  it("stores no video columns on a photo request even if a body sent them", () => {
+    const data = visualRequestCreateData({ ...video, type: "PHOTO", description: "Portrait" }, "p", null)
+    expect(data.description).toBe("Portrait")
+    expect(data.videoHeadline).toBeNull()
+    expect(data.footageUrl).toBeNull()
   })
 })
