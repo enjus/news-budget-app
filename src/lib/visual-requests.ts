@@ -535,6 +535,12 @@ export const VIDEO_EDIT_FIELDS = [
   "footageUrl",
 ] as const satisfies readonly (keyof VideoEditFields)[]
 
+/** A Prisma `select` for the Video edit columns, for every reader that shows them (request page, emails). */
+export const VIDEO_EDIT_SELECT = Object.fromEntries(VIDEO_EDIT_FIELDS.map((f) => [f, true])) as Record<
+  (typeof VIDEO_EDIT_FIELDS)[number],
+  true
+>
+
 /** What a PATCH to a request's details does: problems (400 if any), and the columns to write. */
 export interface RequestDetailsPatch {
   problems: VideoEditProblem[]

@@ -5,6 +5,7 @@
 
 import { sendEmail } from "@/lib/email"
 import { prisma } from "@/lib/prisma"
+import { VIDEO_EDIT_SELECT } from "@/lib/visual-requests"
 import {
   REQUESTER_NOTICE_STATUSES,
   outcomeNoticeRecipients,
@@ -35,6 +36,8 @@ export async function notifyRequesterOfOutcome(
       status: true,
       description: true,
       declineReason: true,
+      deliveredUrl: true,
+      ...VIDEO_EDIT_SELECT,
       links: true,
       dataUrl: true,
       requestedBy: { select: personSelect },

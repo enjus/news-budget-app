@@ -8,8 +8,14 @@
 import { sendEmail } from "@/lib/email"
 import { APP_URL, escapeHtml, notifiableEmail, truncateAtWord, type NotifiablePerson } from "@/lib/notifications"
 import { formatPubDate } from "@/lib/utils"
-import { linkHref, visualLinks } from "@/lib/visual-requests"
-import { VISUAL_TYPE_LABELS } from "@/lib/visual-types"
+import {
+  deliveredLinkRowLabel,
+  linkHref,
+  requestDisplayName,
+  visualLinks,
+  type VideoEditFields,
+} from "@/lib/visual-requests"
+import { visualTypeLabel } from "@/lib/visual-types"
 
 // Desk routing (recipient resolution and list validation) has no mail
 // dependency, so the admin page can use it in the browser. Re-exported here so
@@ -27,8 +33,12 @@ export interface EmailContent {
 /** Longest description prefix used as a standalone request's subject (same cut as pitch subjects). */
 const STANDALONE_SUBJECT_MAX = 55
 
-/** What the desk email needs: the request plus its story (null when standalone) and requester. */
-export interface VisualRequestEmailInput {
+/**
+ * What the desk email needs: the request plus its story (null when standalone)
+ * and requester. A Video edit also carries its video fields (VideoEditFields),
+ * shown as rows by videoEditRows().
+ */
+export interface VisualRequestEmailInput extends VideoEditFields {
   id: string
   type: string
   priority: string
@@ -48,8 +58,9 @@ export interface VisualRequestEmailInput {
   editor?: { name: string } | null
 }
 
+/** The request label: every email here is about a request, so VIDEO is "Video edit" (docs/video-edit-requests.md §1). */
 function typeLabel(type: string): string {
-  return (VISUAL_TYPE_LABELS as Record<string, string>)[type] ?? type
+  return visualTypeLabel(type)
 }
 
 /** Label/value rows for the body, in display order; null values are left out. */
@@ -85,17 +96,73 @@ function linksRow(visual: { links?: readonly string[] | null; dataUrl?: string |
   }
 }
 
-/** The subject's name for a request: its story's slug, or the start of its description when standalone. */
-function requestName(v: { type: string; description: string | null; story: { slug: string } | null }): string {
-  return v.story
-    ? v.story.slug
-    : truncateAtWord(v.description || `${typeLabel(v.type)} request`, STANDALONE_SUBJECT_MAX)
+/**
+ * The subject's name for a request: its story's slug, or when standalone the
+ * start of requestDisplayName() (the description, or a Video edit's suggested
+ * headline when it has none).
+ */
+function requestName(v: {
+  type: string
+  description: string | null
+  videoHeadline?: string | null
+  story: { slug: string } | null
+}): string {
+  return v.story ? v.story.slug : truncateAtWord(requestDisplayName(v), STANDALONE_SUBJECT_MAX)
+}
+
+/**
+ * "What's needed" in the previous assignee's "reassigned" email: the
+ * description, or for a Video edit with none, its suggested headline. That
+ * email has no Video edit rows, so without the fallback it wouldn't say what
+ * the request is. Every other email uses the description alone and leaves the
+ * row out when it's blank: their "Suggested headline" row already shows the
+ * headline (Dec 22).
+ */
+function whatsNeeded(v: { type: string; description: string | null; videoHeadline?: string | null }): string | null {
+  return v.description?.trim() || (v.type === "VIDEO" ? v.videoHeadline?.trim() || null : null)
+}
+
+/** A row holding one https link, re-checked (linkHref) before it becomes an href; shown as text if it fails. */
+function linkRow(label: string, link: string | null | undefined): Row | null {
+  if (!link) return null
+  const href = linkHref(link)
+  return { label, text: link, html: href ? `<a href="${escapeHtml(href)}">${escapeHtml(href)}</a>` : escapeHtml(link) }
+}
+
+const yesNo = (v: boolean | null | undefined) => (v === null || v === undefined ? null : v ? "Yes" : "No")
+
+/**
+ * A Video edit's fields as rows (docs/video-edit-requests.md §3), in the
+ * request page's order. Empty for other types and for a VIDEO request filed
+ * before the fields existed. Used by the desk, assignee, Notify on assignment,
+ * requester and editor emails; never the previous assignee's.
+ */
+export function videoEditRows(v: { type: string } & VideoEditFields): Row[] {
+  if (v.type !== "VIDEO") return []
+  const notShot = v.videoShotByRequester === false
+  const shotBy =
+    v.videoShotByRequester === null || v.videoShotByRequester === undefined
+      ? null
+      : notShot
+        ? `Not the requester${v.videoCredit ? `. Credit: ${v.videoCredit}` : ""}`
+        : "The requester"
+  return [
+    row("Suggested headline", v.videoHeadline),
+    row("Suggested description", v.videoDescription),
+    row("Shot by", shotBy),
+    notShot && v.videoPermission ? row("Permission", "Written permission confirmed") : null,
+    notShot ? linkRow("Video link", v.videoSourceUrl) : null,
+    row("Publish with story", yesNo(v.videoWithStory)),
+    row("Evergreen", yesNo(v.videoEvergreen)),
+    linkRow("Footage folder", v.footageUrl),
+  ].filter((r): r is Row => r !== null)
 }
 
 type RequestDetails = Pick<
   VisualRequestEmailInput,
   "type" | "priority" | "description" | "eventDateTime" | "location" | "deadline" | "notes" | "links" | "dataUrl"
->
+> &
+  VideoEditFields
 
 /**
  * The request's details as rows, shared by the desk and assignee emails. The
@@ -107,6 +174,7 @@ function requestDetailRows(v: RequestDetails, opts: { alwaysPriority: boolean })
     row("Type", typeLabel(v.type)),
     urgent || opts.alwaysPriority ? row("Priority", urgent ? "Urgent" : "Normal") : null,
     row("What's needed", v.description),
+    ...videoEditRows(v),
     row("Event", v.eventDateTime ? formatPubDate(v.eventDateTime, false) : null),
     row("Location", v.location),
     row("Needed by", v.deadline ? formatPubDate(v.deadline, false) : null),
@@ -155,7 +223,7 @@ export function visualRequestEmail(v: VisualRequestEmailInput): EmailContent {
   const label = typeLabel(v.type)
   const urgent = v.priority === "URGENT"
   const story = v.story
-  const name = story ? story.slug : truncateAtWord(v.description || `${label} request`, STANDALONE_SUBJECT_MAX)
+  const name = requestName(v)
   const subject = urgent
     ? `Visuals Request URGENT (${label}): ${name}`
     : `Visuals Request (${label}): ${name}`
@@ -338,12 +406,14 @@ export function outcomeNoticeRecipients(
 export type RequesterSideAudience = "requester" | "editor"
 
 /** What the requester's decline/delivery email needs. */
-export interface RequesterNoticeInput {
+export interface RequesterNoticeInput extends VideoEditFields {
   id: string
   type: string
   status: string
   description: string | null
   declineReason: string | null
+  /** "Link to the finished work", in the delivered email when set. */
+  deliveredUrl?: string | null
   /** The requester's own links, read through visualLinks() (legacy dataUrl as fallback). */
   links?: readonly string[] | null
   dataUrl?: string | null
@@ -372,7 +442,7 @@ export function requesterNoticeEmail(
   const label = typeLabel(v.type)
   const noun = label.toLowerCase()
   const delivered = v.status === "DELIVERED"
-  const name = v.story ? v.story.slug : truncateAtWord(v.description || `${label} request`, STANDALONE_SUBJECT_MAX)
+  const name = requestName(v)
   const subject = delivered
     ? `Visuals Request delivered (${label}): ${name}`
     : `Visuals Request declined (${label}): ${name}`
@@ -389,9 +459,11 @@ export function requesterNoticeEmail(
   const storyLink = v.story ? `${APP_URL}/stories/${v.story.id}` : null
 
   const rows: Row[] = [
+    delivered ? linkRow(deliveredLinkRowLabel(v.type), v.deliveredUrl) : null,
     row(editor ? "What's needed" : "You asked for", v.description),
     editor ? row("Requested by", v.requestedBy?.name) : null,
     linksRow(v),
+    ...videoEditRows(v),
     delivered ? null : row("Reason", v.declineReason),
   ].filter((r): r is Row => r !== null)
 
@@ -574,6 +646,7 @@ export function requesterAssignedEmail(v: AssignNoticeInput, audience: Requester
     row(editor ? "What's needed" : "You asked for", v.description),
     editor ? row("Requested by", v.requestedBy?.name) : null,
     linksRow(v),
+    ...videoEditRows(v),
   ].filter((r): r is Row => r !== null)
   return { subject, ...noticeBody(lead, v.story, rows, null, v.id) }
 }
@@ -595,6 +668,7 @@ export function deskAssignedEmail(v: AssignNoticeInput): EmailContent {
   const rows = [
     deskNoteRow(v),
     row("What's needed", v.description),
+    ...videoEditRows(v),
     row("Requested by", v.requestedBy?.name),
     row("Editor", v.editor?.name),
   ].filter((r): r is Row => r !== null)
@@ -609,7 +683,7 @@ export function previousAssigneeEmail(v: AssignNoticeInput): EmailContent {
   const lead = isClaim(v)
     ? `A ${noun} request assigned to you was taken over by ${v.assignee.name}.`
     : `${v.actor.name} reassigned a ${noun} request you had to ${v.assignee.name}.`
-  const rows = [row("What's needed", v.description)].filter((r): r is Row => r !== null)
+  const rows = [row("What's needed", whatsNeeded(v))].filter((r): r is Row => r !== null)
   return { subject, ...noticeBody(lead, v.story, rows, "No action is needed from you.", v.id) }
 }
 

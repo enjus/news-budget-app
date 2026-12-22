@@ -19,6 +19,7 @@ import {
   requestDetailsPatch,
   storyChange,
   VIDEO_EDIT_FIELDS,
+  VIDEO_EDIT_SELECT as videoEditSelect,
   VISUAL_STATUS_LABELS,
   type VisualAction,
   type VisualStatus,
@@ -36,11 +37,6 @@ const REQUEST_ONLY_FIELDS = [
   ...VIDEO_EDIT_FIELDS,
 ] as const;
 
-// The Video edit columns, for reading a row (GET and the PATCH's merged check).
-const videoEditSelect = Object.fromEntries(VIDEO_EDIT_FIELDS.map((f) => [f, true])) as Record<
-  (typeof VIDEO_EDIT_FIELDS)[number],
-  true
->;
 
 // The lifecycle action a status change needs (ASSIGNED is covered by "assign";
 // REQUESTED can only be reached from ASSIGNED, which is a release).

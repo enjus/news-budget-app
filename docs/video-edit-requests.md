@@ -1,6 +1,6 @@
 # Video edit requests and footage uploads
 
-Source: Teresa (video editor) and Elliot, Dec 7–10. Builds on [`visual-requests-slice-3.md`](visual-requests-slice-3.md). Replaces the video team's SharePoint intake list. Status: approved Dec 22 (decisions recorded in §12); stage 1 in progress.
+Source: Teresa (video editor) and Elliot, Dec 7–10. Builds on [`visual-requests-slice-3.md`](visual-requests-slice-3.md). Replaces the video team's SharePoint intake list. Status: approved Dec 22 (decisions recorded in §12). PR A (stages 1–4) built, in review Dec 22; PR B (uploads) not started.
 
 ## Goal
 
@@ -59,7 +59,8 @@ Shown only when Type is Video edit. All are new nullable columns on `Visual`; ot
 - Notes: the prioritization timeline. Hint "Timeline and priority: when should it run, and how urgent is it?"
 - "What do you need?" is **optional for Video edit** (decision 2). It's still required for every other type.
   - Hint: "Optional: anything about the edit itself, such as length or vertical for social."
-  - When it's blank, everything that names a request falls back to the suggested headline: the standalone subject, the dashboard row, the "What's needed" email row, and the request page title line.
+  - When it's blank, everything that names a request falls back to the suggested headline: the standalone subject, the dashboard row, and the request page title line.
+  - Emails leave out the "What's needed" row when it's blank, since the "Suggested headline" row already shows the headline (changed at stage 4 review, Dec 22). The exception is the previous assignee's "reassigned" email, which has no Video edit rows, so its "What's needed" falls back to the headline.
   - One pure helper, `requestDisplayName(v)` in `visual-requests.ts`, returns the description, else the headline, else "Video edit request". `requestName()` and `visualRequestEmail()` in `visual-notifications.ts`, plus `RequestRow` and `RequestDetail`, use it.
   - A Video edit can't end up with neither, because the headline is required.
 - Links stay available for every type (decision 4).
@@ -347,7 +348,7 @@ The response gains `footage: { warned, purged, staleUploads, orphans }`. The sen
   - The delivered email's finished-work row: present, absent, and the Video edit label.
   - The footage warning email: recipient fallback to the desk list, date, size.
   - The subject prefix, including "Video edit".
-  - The headline fallback when the description is blank: the standalone subject, and the "What's needed" row in the desk and assignee emails.
+  - The headline fallback when the description is blank: the standalone subject. "What's needed" is left out of the emails with Video edit rows and falls back to the headline only in the "reassigned" email.
 - **New `visual-uploads.test.ts`:**
   - `uploadConfig` defaults, overrides, and bad values ignored.
   - `uploadAllowed`: each limit at the boundary, free space with reservations, the file count.
@@ -437,7 +438,7 @@ Each stage ends with `npx tsc --noEmit`, `npm test`, `npm run lint` and `npm run
 **PR A:**
 
 - One additive `db push` (nullable columns).
-- Before deploying, count the open legacy VIDEO requests: `SELECT count(*) FROM "Visual" WHERE type='VIDEO' AND status IN ('REQUESTED','ASSIGNED','IN_PROGRESS')`. Tell Teresa that editing them will ask for the new fields.
+- Legacy VIDEO requests: one is open in production (counted before PR A). It keeps working (assign, start, deliver, notes), shows no Video edit block, and its emails have no video rows; saving "Edit details" on it asks for the Video edit fields. Tell Teresa. The count query, if needed again: `SELECT count(*) FROM "Visual" WHERE type='VIDEO' AND status IN ('REQUESTED','ASSIGNED','IN_PROGRESS')`.
 - After the deploy, an admin saves the Video card at `/admin/visual-requests` as Teresa's address only, which takes `visualrequests@oregonian.com` off it (decision 11). Then file a test Video edit request and confirm only Teresa receives it.
 
 **PR B:**
@@ -457,7 +458,7 @@ Each stage ends with `npx tsc --noEmit`, `npm test`, `npm run lint` and `npm run
 All approved Dec 22. Three were changed from the proposal: 2, 5 and 11.
 
 1. **"Video edit" only in request contexts.** PLANNED "Add Visual" credits keep "Video", because the `VIDEOS_ENABLED=false` substitute relies on it. The email subject becomes `Visuals Request (Video edit): SLUG`. The desk's inbox rules match the prefix only, so they keep working.
-2. **Changed: "What do you need?" is optional for Video edit.** When it's blank, subjects, dashboard rows and emails fall back to the suggested headline (`requestDisplayName`). It stays required for every other type. *Proposed:* keep it required.
+2. **Changed: "What do you need?" is optional for Video edit.** When it's blank, subjects, dashboard rows and the request page title fall back to the suggested headline (`requestDisplayName`). Emails then leave out "What's needed" (stage 4 review, Dec 22), except the "reassigned" email, which has no headline row. It stays required for every other type. *Proposed:* keep it required.
 3. **Uploads only on Video edit requests.** Photo, Graphic and Map stay link-only.
 4. **The generic Links field stays** for Video edit (references, scripts), separate from the footage folder link.
 5. **Changed: footage downloads are limited to the requester, editor, assignee and elevated roles** (`downloadFootage`, §5). Video team members need an elevated role, or to be the assignee. The request itself stays readable by everyone. *Proposed:* any signed-in user.
