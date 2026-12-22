@@ -3,6 +3,7 @@
 // The status sets and transition table are in ./visual-statuses (re-exported here).
 import { canCreateContent, hasAdminAccess, hasElevatedAccess } from "./utils"
 import { canTransition, isAttachableStatus, isTerminalStatus } from "./visual-statuses"
+import { visualTypeLabel } from "./visual-types"
 
 export * from "./visual-statuses"
 
@@ -18,6 +19,7 @@ export type VisualAction =
   | "attach"   // set, change or clear storyId (attach a request to a story, move it, or unattach it)
   | "release"  // ASSIGNED → REQUESTED: the assignee hands it back to the queue
   | "deskNote" // set or edit the desk note (Ryan, Dec 2): the desk or the assignee, until finished
+  | "deliveredLink" // add or fix the finished-work link on a DELIVERED request (Dec 22)
 
 export interface VisualActor {
   role: string
@@ -94,6 +96,12 @@ export function canActOnVisual(
       // since it's the desk's word, not theirs. Locked once the request is
       // finished, like the other details.
       return !isTerminalStatus(visual.status) && (isAssignee || hasElevatedAccess(actor.role))
+    case "deliveredLink":
+      // The link to the finished work, added or fixed after delivery
+      // (docs/video-edit-requests.md §4): whoever delivered it, or the desk.
+      // Exempt from the finished-request lock, like attach. Setting it while
+      // marking delivered is part of "advance", not this.
+      return visual.status === "DELIVERED" && (isAssignee || hasElevatedAccess(actor.role))
   }
 }
 
@@ -166,6 +174,7 @@ export type VisualButton =
   | "cancel"
   | "edit"
   | "deskNote" // Add / Edit desk note
+  | "deliveredLink" // Add / Edit finished link, on a DELIVERED request
   | "attach"   // Attach to story, or Change story (move or unattach) when it has one
   | "delete"
 
@@ -189,6 +198,7 @@ export function availableVisualActions(actor: VisualActor, visual: VisualPermiss
   if (can("cancel") && canTransition(visual.status, "CANCELED")) buttons.push("cancel")
   if (can("update")) buttons.push("edit")
   if (can("deskNote")) buttons.push("deskNote")
+  if (can("deliveredLink")) buttons.push("deliveredLink")
   if (can("attach")) buttons.push("attach")
   if (can("delete")) buttons.push("delete")
   return buttons
@@ -346,12 +356,269 @@ export function linksFromInput(input: { links?: string[]; dataUrl?: string | nul
   return undefined
 }
 
+// ─── Video edit requests ──────────────────────────────────────────────────────
+// A VIDEO request is a "Video edit": the footage exists and the video team
+// edits it (docs/video-edit-requests.md §2). Its extra fields are columns on
+// Visual, null on every other type.
+
+/** YouTube's title limit. */
+export const VIDEO_HEADLINE_MAX = 100
+/** YouTube's description limit. */
+export const VIDEO_DESCRIPTION_MAX = 5000
+export const VIDEO_CREDIT_MAX = 200
+
+/** The Video edit columns, as a body or a row carries them. */
+export interface VideoEditFields {
+  videoHeadline?: string | null
+  videoDescription?: string | null
+  videoShotByRequester?: boolean | null
+  videoCredit?: string | null
+  videoSourceUrl?: string | null
+  videoPermission?: boolean | null
+  videoWithStory?: boolean | null
+  videoEvergreen?: boolean | null
+  footageUrl?: string | null
+}
+
+/** What the request rules read: the type, the description and the video fields, plus footage not in a column. */
+export interface VideoEditInput extends VideoEditFields {
+  type: string
+  description?: string | null
+  /** Uploaded files on the request (completed or still uploading). Zero until uploads exist. */
+  fileCount?: number
+  /** Filing only: the form will upload files right after the POST. */
+  filesQueued?: boolean
+}
+
+/** A field a problem belongs to. `footage` is the "at least one source" rule, which spans several fields. */
+export type VideoEditField = "description" | keyof VideoEditFields | "footage"
+
+export interface VideoEditProblem {
+  field: VideoEditField
+  message: string
+}
+
+const isBlank = (s: string | null | undefined) => (s ?? "").trim() === ""
+const trimOrNull = (s: string | null | undefined) => (isBlank(s) ? null : s!.trim())
+
+/**
+ * Every rule a request's details must meet, as per-field problems (empty when
+ * it's fine). Used by requestVisualSchema on filing, by the PATCH against the
+ * merged row, and by the form for inline errors.
+ *
+ * - "What do you need?" is required for every type except Video edit, where
+ *   the suggested headline stands in for it (decision 2, Dec 22).
+ * - Video edit: headline, description and the three yes/no answers are
+ *   required. If the requester didn't shoot it: who to credit and the
+ *   written-permission checkbox are required, and the online link is optional.
+ * - Footage: a folder link, uploaded or queued files, or (not shot by the
+ *   requester) the online link. At least one.
+ *
+ * Other types ignore every video field: videoEditColumns() stores them as null.
+ */
+export function videoEditProblems(v: VideoEditInput): VideoEditProblem[] {
+  const problems: VideoEditProblem[] = []
+  const add = (field: VideoEditField, message: string) => problems.push({ field, message })
+
+  if (v.type !== "VIDEO") {
+    if (isBlank(v.description)) add("description", "Describe what you need")
+    return problems
+  }
+
+  const headline = (v.videoHeadline ?? "").trim()
+  if (headline === "") add("videoHeadline", "Add a suggested headline")
+  else if (headline.length > VIDEO_HEADLINE_MAX) {
+    add("videoHeadline", `The suggested headline must be ${VIDEO_HEADLINE_MAX} characters or fewer`)
+  }
+
+  const description = (v.videoDescription ?? "").trim()
+  if (description === "") add("videoDescription", "Add a suggested description")
+  else if (description.length > VIDEO_DESCRIPTION_MAX) {
+    add("videoDescription", `The suggested description must be ${VIDEO_DESCRIPTION_MAX.toLocaleString("en-US")} characters or fewer`)
+  }
+
+  let sourceLink: string | null = null
+  if (v.videoShotByRequester === null || v.videoShotByRequester === undefined) {
+    add("videoShotByRequester", "Say whether you shot the video")
+  } else if (v.videoShotByRequester === false) {
+    const credit = (v.videoCredit ?? "").trim()
+    if (credit === "") add("videoCredit", "Say who to credit for the video")
+    else if (credit.length > VIDEO_CREDIT_MAX) add("videoCredit", `The credit must be ${VIDEO_CREDIT_MAX} characters or fewer`)
+    const source = parseDataUrl(v.videoSourceUrl)
+    if (!source.ok) add("videoSourceUrl", source.error)
+    else sourceLink = source.value
+    if (v.videoPermission !== true) add("videoPermission", "Confirm that you have written permission to use this video")
+  }
+
+  if (v.videoWithStory === null || v.videoWithStory === undefined) add("videoWithStory", "Say whether it publishes with the story")
+  if (v.videoEvergreen === null || v.videoEvergreen === undefined) add("videoEvergreen", "Say whether it's evergreen")
+
+  const folder = parseDataUrl(v.footageUrl)
+  if (!folder.ok) add("footageUrl", folder.error)
+
+  const hasFootage =
+    (folder.ok && folder.value !== null) || (v.fileCount ?? 0) > 0 || v.filesQueued === true || sourceLink !== null
+  if (!hasFootage) {
+    add("footage", "Add footage: a footage folder link or files, or a link to where the video is online if you didn't shoot it")
+  }
+  return problems
+}
+
+/** The Video edit columns to write, all present. */
+export type VideoEditColumns = { [K in keyof VideoEditFields]-?: Exclude<VideoEditFields[K], undefined> }
+
+/**
+ * The Video edit columns to store for a request whose details passed
+ * videoEditProblems(): all null for any other type (so changing a request away
+ * from Video edit clears them), and the "not shot by the requester" columns
+ * null when the requester did shoot it, so stale answers can't linger. Text is
+ * trimmed, blanks become null, and links are normalized.
+ */
+export function videoEditColumns(v: VideoEditInput): VideoEditColumns {
+  const link = (s: string | null | undefined) => {
+    const parsed = parseDataUrl(s)
+    return parsed.ok ? parsed.value : null
+  }
+  if (v.type !== "VIDEO") {
+    return {
+      videoHeadline: null,
+      videoDescription: null,
+      videoShotByRequester: null,
+      videoCredit: null,
+      videoSourceUrl: null,
+      videoPermission: null,
+      videoWithStory: null,
+      videoEvergreen: null,
+      footageUrl: null,
+    }
+  }
+  const notShot = v.videoShotByRequester === false
+  return {
+    videoHeadline: trimOrNull(v.videoHeadline),
+    videoDescription: trimOrNull(v.videoDescription),
+    videoShotByRequester: v.videoShotByRequester ?? null,
+    videoCredit: notShot ? trimOrNull(v.videoCredit) : null,
+    videoSourceUrl: notShot ? link(v.videoSourceUrl) : null,
+    videoPermission: notShot ? (v.videoPermission ?? null) : null,
+    videoWithStory: v.videoWithStory ?? null,
+    videoEvergreen: v.videoEvergreen ?? null,
+    footageUrl: link(v.footageUrl),
+  }
+}
+
+/**
+ * What to call a request wherever it's named (a standalone request's email
+ * subject, a dashboard row, the "What's needed" email row, the request page's
+ * title): its description, or for a Video edit with no description, the
+ * suggested headline; otherwise "<Type> request".
+ */
+export function requestDisplayName(v: { type: string; description?: string | null; videoHeadline?: string | null }): string {
+  const description = trimOrNull(v.description)
+  if (description) return description
+  if (v.type === "VIDEO") {
+    const headline = trimOrNull(v.videoHeadline)
+    if (headline) return headline
+  }
+  return `${visualTypeLabel(v.type)} request`
+}
+
+/** The Video edit columns, in display order. A PATCH sending any of them is a Video edit change. */
+export const VIDEO_EDIT_FIELDS = [
+  "videoHeadline",
+  "videoDescription",
+  "videoShotByRequester",
+  "videoCredit",
+  "videoSourceUrl",
+  "videoPermission",
+  "videoWithStory",
+  "videoEvergreen",
+  "footageUrl",
+] as const satisfies readonly (keyof VideoEditFields)[]
+
+/** A Prisma `select` for the Video edit columns, for every reader that shows them (request page, emails). */
+export const VIDEO_EDIT_SELECT = Object.fromEntries(VIDEO_EDIT_FIELDS.map((f) => [f, true])) as Record<
+  (typeof VIDEO_EDIT_FIELDS)[number],
+  true
+>
+
+/** What a PATCH to a request's details does: problems (400 if any), and the columns to write. */
+export interface RequestDetailsPatch {
+  problems: VideoEditProblem[]
+  /** The description to store (trimmed, blank as null), or undefined to leave it alone. */
+  description: string | null | undefined
+  /** All nine Video edit columns to write, or null to leave them alone. */
+  videoColumns: VideoEditColumns | null
+}
+
+/**
+ * Checks a PATCH's details against the row they'd land on, for a request (not
+ * a PLANNED credit), and says what to write. The body's fields win over the
+ * row's; the merged result must pass videoEditProblems(), but only for what
+ * the PATCH touches:
+ *
+ * - The description rule applies when the body sends `description` or changes
+ *   `type`. So a photo request's description can't be blanked, and changing a
+ *   description-less Video edit to Photo asks for one.
+ * - The Video edit rules apply when the body sends any video field or changes
+ *   `type` to VIDEO. A VIDEO request filed before Dec 22 (no video fields) can
+ *   still be assigned, started, delivered or have its notes edited; saving the
+ *   whole "Edit details" form, which sends every field, asks for them.
+ *
+ * When the video rules apply, or the type changes, all nine columns are
+ * rewritten from the merged state through videoEditColumns(): a type change
+ * away from VIDEO clears them, and a Yes answer clears the No-branch answers.
+ * `fileCount` is the request's uploaded files (zero until uploads ship).
+ */
+export function requestDetailsPatch(
+  existing: { type: string; description: string | null } & VideoEditFields,
+  input: { type?: string; description?: string | null } & VideoEditFields,
+  fileCount = 0,
+): RequestDetailsPatch {
+  const typeChanged = input.type !== undefined && input.type !== existing.type
+  const sentVideoField = VIDEO_EDIT_FIELDS.some((f) => input[f] !== undefined)
+  const videoFields: VideoEditFields = {}
+  for (const f of VIDEO_EDIT_FIELDS) {
+    Object.assign(videoFields, { [f]: input[f] !== undefined ? input[f] : existing[f] })
+  }
+  const merged: VideoEditInput = {
+    ...videoFields,
+    type: input.type ?? existing.type,
+    description: input.description !== undefined ? input.description : existing.description,
+    fileCount,
+  }
+
+  const checkDescription = input.description !== undefined || typeChanged
+  const checkVideo = merged.type === "VIDEO" && (sentVideoField || typeChanged)
+  const problems = videoEditProblems(merged).filter((p) =>
+    p.field === "description" ? checkDescription : checkVideo,
+  )
+
+  return {
+    problems,
+    description: input.description === undefined ? undefined : trimOrNull(input.description),
+    videoColumns: checkVideo || typeChanged ? videoEditColumns(merged) : null,
+  }
+}
+
+// ─── Delivery link ────────────────────────────────────────────────────────────
+
+/** The field label for the finished-work link in the Mark delivered dialog. */
+export function deliveredLinkLabel(type: string): string {
+  return type === "VIDEO" ? "YouTube or published video link" : "Link to the finished work"
+}
+
+/** The label where a delivered request shows its link: the request page and the delivered email. */
+export function deliveredLinkRowLabel(type: string): string {
+  return type === "VIDEO" ? "Published video" : "Finished work"
+}
+
 // ─── Filing a request ─────────────────────────────────────────────────────────
 
 /** A parsed request body (requestVisualSchema's output). Spelled out so this module needn't import validations.ts. */
-export interface VisualRequestInput {
+export interface VisualRequestInput extends VideoEditFields {
   type: string
-  description: string
+  /** Optional for a Video edit (blank becomes null); required otherwise (videoEditProblems). */
+  description?: string | null
   priority: string
   eventDateTime?: string | null
   location?: string | null
@@ -362,6 +629,8 @@ export interface VisualRequestInput {
   dataUrl?: string | null
   /** The request's editor; the route checks canBeRequestEditor() first. */
   editorId?: string | null
+  /** Accepted by the schema, never stored: says files will be uploaded after filing. */
+  filesQueued?: boolean
 }
 
 /**
@@ -377,7 +646,7 @@ export function visualRequestCreateData(input: VisualRequestInput, requestedById
     status: "REQUESTED" as const,
     requestedById,
     type: input.type,
-    description: input.description,
+    description: trimOrNull(input.description),
     priority: input.priority,
     eventDateTime: input.eventDateTime ? new Date(input.eventDateTime) : null,
     location: input.location ?? null,
@@ -386,5 +655,6 @@ export function visualRequestCreateData(input: VisualRequestInput, requestedById
     // Writes go to `links` only; dataUrl is left at its default (null).
     links: linksFromInput(input) ?? [],
     editorId: input.editorId ?? null,
+    ...videoEditColumns(input),
   }
 }

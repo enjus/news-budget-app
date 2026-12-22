@@ -13,6 +13,8 @@ Slice 1 only: schema, status rules, API, story-delete handling, status filtering
 
 **File uploads — decided against.** Requesters attach data by *linking* to it (SharePoint, OneDrive, Google Sheets) via `dataUrl`. No file storage is built. Revisit only if people outside the org need to supply data.
 
+**Reversed Dec 22** for Video edit requests: the video team needs footage uploads, and Advance added dedicated storage for them. Photo, Graphic and Map requests stay link-only, and `links` still never holds uploads. See [`video-edit-requests.md`](video-edit-requests.md).
+
 Visuals-desk email, the `/requests` dashboard, "Attach existing" / Unplaced filter, archive + purge, requester emails, calendar invites.
 
 ## Repo conventions to follow (from CLAUDE.md)
@@ -48,6 +50,7 @@ model Visual {
   deadline      DateTime?
   notes         String?
   dataUrl       String?   // https link to the requester's data (SharePoint/OneDrive/Sheets); never a file upload
+  // (Dec 22: uploads now exist for Video edit requests, in their own VisualFile table; this column still never holds one.)
   declineReason String?
   archived      Boolean  @default(false)
   archivedAt    DateTime?
@@ -133,6 +136,7 @@ After merge, on the server: `pg_dump` backup, `git pull`, `npx prisma db push`, 
 2. The ACTIVE / CREDITED / NOTIFIABLE status sets.
 3. PLANNED rows keep today's open edit/delete rules.
 4. Data is attached as a link only (no uploads). Revisit if people outside the org need to supply data. **[confirm]**
+   **Reversed Dec 22:** Video edit requests take footage uploads (the video team needs them; Advance added dedicated storage). Other types stay link-only. See [`video-edit-requests.md`](video-edit-requests.md).
 
 Later slices: the desk email (slice 2) and the calendar invite (slice 4) should include the data link when present.
 
