@@ -522,6 +522,78 @@ export function requestDisplayName(v: { type: string; description?: string | nul
   return `${visualTypeLabel(v.type)} request`
 }
 
+/** The Video edit columns, in display order. A PATCH sending any of them is a Video edit change. */
+export const VIDEO_EDIT_FIELDS = [
+  "videoHeadline",
+  "videoDescription",
+  "videoShotByRequester",
+  "videoCredit",
+  "videoSourceUrl",
+  "videoPermission",
+  "videoWithStory",
+  "videoEvergreen",
+  "footageUrl",
+] as const satisfies readonly (keyof VideoEditFields)[]
+
+/** What a PATCH to a request's details does: problems (400 if any), and the columns to write. */
+export interface RequestDetailsPatch {
+  problems: VideoEditProblem[]
+  /** The description to store (trimmed, blank as null), or undefined to leave it alone. */
+  description: string | null | undefined
+  /** All nine Video edit columns to write, or null to leave them alone. */
+  videoColumns: VideoEditColumns | null
+}
+
+/**
+ * Checks a PATCH's details against the row they'd land on, for a request (not
+ * a PLANNED credit), and says what to write. The body's fields win over the
+ * row's; the merged result must pass videoEditProblems(), but only for what
+ * the PATCH touches:
+ *
+ * - The description rule applies when the body sends `description` or changes
+ *   `type`. So a photo request's description can't be blanked, and changing a
+ *   description-less Video edit to Photo asks for one.
+ * - The Video edit rules apply when the body sends any video field or changes
+ *   `type` to VIDEO. A VIDEO request filed before Dec 22 (no video fields) can
+ *   still be assigned, started, delivered or have its notes edited; saving the
+ *   whole "Edit details" form, which sends every field, asks for them.
+ *
+ * When the video rules apply, or the type changes, all nine columns are
+ * rewritten from the merged state through videoEditColumns(): a type change
+ * away from VIDEO clears them, and a Yes answer clears the No-branch answers.
+ * `fileCount` is the request's uploaded files (zero until uploads ship).
+ */
+export function requestDetailsPatch(
+  existing: { type: string; description: string | null } & VideoEditFields,
+  input: { type?: string; description?: string | null } & VideoEditFields,
+  fileCount = 0,
+): RequestDetailsPatch {
+  const typeChanged = input.type !== undefined && input.type !== existing.type
+  const sentVideoField = VIDEO_EDIT_FIELDS.some((f) => input[f] !== undefined)
+  const videoFields: VideoEditFields = {}
+  for (const f of VIDEO_EDIT_FIELDS) {
+    Object.assign(videoFields, { [f]: input[f] !== undefined ? input[f] : existing[f] })
+  }
+  const merged: VideoEditInput = {
+    ...videoFields,
+    type: input.type ?? existing.type,
+    description: input.description !== undefined ? input.description : existing.description,
+    fileCount,
+  }
+
+  const checkDescription = input.description !== undefined || typeChanged
+  const checkVideo = merged.type === "VIDEO" && (sentVideoField || typeChanged)
+  const problems = videoEditProblems(merged).filter((p) =>
+    p.field === "description" ? checkDescription : checkVideo,
+  )
+
+  return {
+    problems,
+    description: input.description === undefined ? undefined : trimOrNull(input.description),
+    videoColumns: checkVideo || typeChanged ? videoEditColumns(merged) : null,
+  }
+}
+
 // ─── Delivery link ────────────────────────────────────────────────────────────
 
 /** The field label for the finished-work link in the Mark delivered dialog. */

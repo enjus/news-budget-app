@@ -16,7 +16,9 @@ import {
   isTerminalStatus,
   linksFromInput,
   normalizeDeskNote,
+  requestDetailsPatch,
   storyChange,
+  VIDEO_EDIT_FIELDS,
   VISUAL_STATUS_LABELS,
   type VisualAction,
   type VisualStatus,
@@ -27,9 +29,18 @@ export const dynamic = 'force-dynamic'
 type RouteContext = { params: Promise<{ id: string }> };
 
 // Fields that only mean something on a request, not on a PLANNED credit.
-// editorId is one of them, so it shares the "update" permission and the
-// finished-request lock with the other details.
-const REQUEST_ONLY_FIELDS = ["priority", "eventDateTime", "location", "deadline", "notes", "links", "dataUrl", "editorId"] as const;
+// editorId and the Video edit fields are among them, so they share the
+// "update" permission and the finished-request lock with the other details.
+const REQUEST_ONLY_FIELDS = [
+  "priority", "eventDateTime", "location", "deadline", "notes", "links", "dataUrl", "editorId",
+  ...VIDEO_EDIT_FIELDS,
+] as const;
+
+// The Video edit columns, for reading a row (GET and the PATCH's merged check).
+const videoEditSelect = Object.fromEntries(VIDEO_EDIT_FIELDS.map((f) => [f, true])) as Record<
+  (typeof VIDEO_EDIT_FIELDS)[number],
+  true
+>;
 
 // The lifecycle action a status change needs (ASSIGNED is covered by "assign";
 // REQUESTED can only be reached from ASSIGNED, which is a release).
@@ -84,6 +95,8 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
         dataUrl: true,
         declineReason: true,
         deskNote: true,
+        deliveredUrl: true,
+        ...videoEditSelect,
         personId: true,
         requestedById: true,
         editorId: true,
@@ -124,7 +137,17 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
 
     const existing = await prisma.visual.findUnique({
       where: { id },
-      select: { id: true, status: true, personId: true, requestedById: true, storyId: true, editorId: true },
+      select: {
+        id: true,
+        status: true,
+        personId: true,
+        requestedById: true,
+        storyId: true,
+        editorId: true,
+        type: true,
+        description: true,
+        ...videoEditSelect,
+      },
     });
     if (!existing) {
       return NextResponse.json({ error: "Visual not found" }, { status: 404 });
@@ -144,7 +167,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
 
     if (isPlanned) {
       // A PLANNED credit has no lifecycle and none of the request fields.
-      const requestOnly = [...REQUEST_ONLY_FIELDS, "status", "declineReason", "storyId", "deskNote"].filter(
+      const requestOnly = [...REQUEST_ONLY_FIELDS, "status", "declineReason", "storyId", "deskNote", "deliveredUrl"].filter(
         (f) => (input as Record<string, unknown>)[f] !== undefined
       );
       if (requestOnly.length > 0) {
@@ -222,6 +245,30 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       );
     }
 
+    // The details must still follow the request rules once merged with the row
+    // (docs/video-edit-requests.md §2): a photo request can't lose its
+    // description, and a Video edit change must leave a complete Video edit.
+    // PLANNED credits keep their open rules (description optional, no video fields).
+    const details = isPlanned ? null : requestDetailsPatch(existing, input);
+    if (details && details.problems.length > 0) {
+      const fieldErrors: Record<string, string[]> = {};
+      for (const p of details.problems) (fieldErrors[p.field] ??= []).push(p.message);
+      return NextResponse.json({ error: "Validation failed", fieldErrors }, { status: 400 });
+    }
+
+    // The finished-work link (docs/video-edit-requests.md §4): sent with Mark
+    // delivered it's part of that transition ("advance"); on a request that's
+    // already DELIVERED it's the "deliveredLink" action (the assignee or the
+    // desk), exempt from the finished-request lock. Anywhere else it's refused.
+    const settingDeliveredLink = input.deliveredUrl !== undefined;
+    const deliveringNow = transitioning && nextStatus === "DELIVERED";
+    if (!isPlanned && settingDeliveredLink && !deliveringNow && existing.status !== "DELIVERED") {
+      return NextResponse.json(
+        { error: "A finished-work link can only be added to a delivered request" },
+        { status: 409 }
+      );
+    }
+
     // Attach to a story, move it to another, or unattach it (storyId: null).
     // Sending the story it's already on, or null when it has none, is a no-op.
     // All three are the "attach" action, with the same status rules.
@@ -238,6 +285,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     if (assigning) actions.add("assign");
     if (attaching) actions.add("attach");
     if (settingDeskNote) actions.add("deskNote");
+    if (settingDeliveredLink && !deliveringNow) actions.add("deliveredLink");
     if (transitioning) {
       const action = ACTION_FOR_STATUS[nextStatus!];
       if (action) actions.add(action);
@@ -293,7 +341,12 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const data: any = {};
     if (input.type !== undefined) data.type = input.type;
-    if (input.description !== undefined) data.description = input.description;
+    if (input.description !== undefined) {
+      // A request stores a trimmed description, blank as null; a PLANNED credit keeps it as sent.
+      data.description = details ? details.description : input.description;
+    }
+    if (details?.videoColumns) Object.assign(data, details.videoColumns);
+    if (settingDeliveredLink) data.deliveredUrl = input.deliveredUrl;
     if (assigning) data.personId = input.personId;
     if (input.priority !== undefined) data.priority = input.priority;
     if (input.location !== undefined) data.location = input.location;

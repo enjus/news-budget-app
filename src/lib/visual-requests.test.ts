@@ -46,6 +46,8 @@ import {
   VIDEO_DESCRIPTION_MAX,
   VIDEO_CREDIT_MAX,
   type VideoEditInput,
+  requestDetailsPatch,
+  VIDEO_EDIT_FIELDS,
 } from "./visual-requests"
 import { REQUEST_TYPE_LABELS, VISUAL_TYPE_LABELS, visualTypeLabel } from "./visual-types"
 
@@ -1168,5 +1170,101 @@ describe("visualRequestCreateData for a Video edit", () => {
     expect(data.description).toBe("Portrait")
     expect(data.videoHeadline).toBeNull()
     expect(data.footageUrl).toBeNull()
+  })
+})
+
+describe("requestDetailsPatch (PATCH against the merged row)", () => {
+  const blankVideo = Object.fromEntries(VIDEO_EDIT_FIELDS.map((f) => [f, null]))
+  const photo = { type: "PHOTO", description: "Portrait of the new chief", ...blankVideo }
+  const video = {
+    ...blankVideo,
+    type: "VIDEO",
+    description: null,
+    videoHeadline: "Rally",
+    videoDescription: "Crowd in Salem",
+    videoShotByRequester: true,
+    videoWithStory: true,
+    videoEvergreen: false,
+    footageUrl: "https://example.com/footage",
+  }
+  // A VIDEO request filed before Dec 22: a description, no video fields.
+  const legacyVideo = { ...blankVideo, type: "VIDEO", description: "Cut the rally footage" }
+  const fields = (r: ReturnType<typeof requestDetailsPatch>) => r.problems.map((p) => p.field)
+
+  it("refuses blanking a photo request's description", () => {
+    for (const description of ["", "   ", null]) {
+      const r = requestDetailsPatch(photo, { description })
+      expect(r.problems, JSON.stringify(description)).toEqual([{ field: "description", message: "Describe what you need" }])
+    }
+  })
+
+  it("stores an edited description trimmed, and leaves it alone when not sent", () => {
+    expect(requestDetailsPatch(photo, { description: "  New brief  " })).toEqual({
+      problems: [],
+      description: "New brief",
+      videoColumns: null,
+    })
+    expect(requestDetailsPatch(photo, { notes: "x" } as never).description).toBeUndefined()
+  })
+
+  it("lets a Video edit's description be blanked, stored as null", () => {
+    const r = requestDetailsPatch({ ...video, description: "Old brief" }, { description: "  " })
+    expect(r.problems).toEqual([])
+    expect(r.description).toBeNull()
+  })
+
+  it("checks a Video edit change against the merged row and rewrites all nine columns", () => {
+    const r = requestDetailsPatch(video, { videoHeadline: " New headline " })
+    expect(r.problems).toEqual([])
+    expect(r.videoColumns).toMatchObject({ videoHeadline: "New headline", footageUrl: "https://example.com/footage" })
+    expect(Object.keys(r.videoColumns!)).toHaveLength(9)
+    expect(fields(requestDetailsPatch(video, { videoHeadline: "" }))).toEqual(["videoHeadline"])
+    expect(fields(requestDetailsPatch(video, { footageUrl: null }))).toEqual(["footage"])
+  })
+
+  it("enforces the No branch when switching to 'not shot by me'", () => {
+    expect(fields(requestDetailsPatch(video, { videoShotByRequester: false }))).toEqual(["videoCredit", "videoPermission"])
+    const ok = requestDetailsPatch(video, { videoShotByRequester: false, videoCredit: "KOIN 6", videoPermission: true })
+    expect(ok.problems).toEqual([])
+    expect(ok.videoColumns).toMatchObject({ videoCredit: "KOIN 6", videoPermission: true })
+  })
+
+  it("clears the No-branch columns when switching back to Yes", () => {
+    const noBranch = { ...video, videoShotByRequester: false, videoCredit: "KOIN 6", videoPermission: true, videoSourceUrl: "https://youtube.com/x" }
+    const r = requestDetailsPatch(noBranch, { videoShotByRequester: true })
+    expect(r.videoColumns).toMatchObject({ videoShotByRequester: true, videoCredit: null, videoPermission: null, videoSourceUrl: null })
+  })
+
+  it("leaves a legacy VIDEO request alone when nothing video is touched", () => {
+    expect(requestDetailsPatch(legacyVideo, {})).toEqual({ problems: [], description: undefined, videoColumns: null })
+    expect(requestDetailsPatch(legacyVideo, { description: "New brief" }).problems).toEqual([])
+  })
+
+  it("asks a legacy VIDEO request for the fields once any video field is saved", () => {
+    expect(fields(requestDetailsPatch(legacyVideo, { videoHeadline: "Rally" }))).toEqual([
+      "videoDescription",
+      "videoShotByRequester",
+      "videoWithStory",
+      "videoEvergreen",
+      "footage",
+    ])
+  })
+
+  it("requires the Video edit fields when changing a request's type to VIDEO", () => {
+    expect(fields(requestDetailsPatch(photo, { type: "VIDEO" }))).toContain("videoHeadline")
+    const r = requestDetailsPatch(photo, { ...video, type: "VIDEO" })
+    expect(r.problems).toEqual([])
+    expect(r.videoColumns?.videoHeadline).toBe("Rally")
+  })
+
+  it("clears the video columns when changing away from VIDEO, and asks for a description if there's none", () => {
+    expect(fields(requestDetailsPatch(video, { type: "PHOTO" }))).toEqual(["description"])
+    const r = requestDetailsPatch(video, { type: "PHOTO", description: "Portrait" })
+    expect(r.problems).toEqual([])
+    expect(Object.values(r.videoColumns!).every((v) => v === null)).toBe(true)
+  })
+
+  it("ignores video fields sent for another type", () => {
+    expect(requestDetailsPatch(photo, { videoHeadline: "Stray" })).toEqual({ problems: [], description: undefined, videoColumns: null })
   })
 })
