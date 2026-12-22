@@ -21,7 +21,7 @@ import { usePeople } from "@/lib/hooks/usePeople"
 import type { VisualWithPerson } from "@/types/index"
 import type { Person } from "@/types/index"
 import { apiPath } from "@/lib/api-path"
-import { VISUAL_TYPE_LABELS, type VisualTypeValue } from "@/lib/visual-types"
+import { VISUAL_TYPE_LABELS, visualTypeLabel, type VisualTypeValue } from "@/lib/visual-types"
 import { VISUAL_REQUESTS_ENABLED } from "@/lib/features"
 import { canActOnVisual, visualLinks } from "@/lib/visual-requests"
 import { VisualLinkList } from "@/components/visuals/VisualLinkList"
@@ -201,6 +201,9 @@ export function VisualSection({
         <div className="space-y-2">
           {visuals.map((visual) => {
             const isRequest = visual.status !== "PLANNED"
+            // A Video edit request may have no description: show its suggested headline instead.
+            const shownDescription =
+              visual.description || (isRequest && visual.type === "VIDEO" ? visual.videoHeadline : null)
             // `links`, or an older request's single dataUrl. VisualLinkList
             // re-validates each before rendering it as an href.
             const links = isRequest ? visualLinks(visual) : []
@@ -220,16 +223,16 @@ export function VisualSection({
                     variant={visual.type === "PHOTO" ? "default" : "secondary"}
                     className="shrink-0"
                   >
-                    {VISUAL_TYPE_LABELS[visual.type as VisualTypeValue] ?? "Graphic"}
+                    {visualTypeLabel(visual.type, visual.status)}
                   </Badge>
 
                   {/* PLANNED shows no badge (it looks as it always did); the rest of the lifecycle does. */}
                   {isRequest && <VisualStatusBadge status={visual.status} className="shrink-0" />}
                   {isRequest && visual.priority === "URGENT" && <UrgentBadge className="shrink-0" />}
 
-                  {visual.description && (
+                  {shownDescription && (
                     <span className="flex-1 text-sm text-muted-foreground truncate">
-                      {visual.description}
+                      {shownDescription}
                     </span>
                   )}
 
