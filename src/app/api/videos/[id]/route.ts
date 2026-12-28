@@ -3,8 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { updateVideoSchema } from "@/lib/validations";
-import { canCreateContent } from "@/lib/utils";
-import { checkWriteLimit, prismaErrorCode, checkVersionConflict } from "@/lib/api-helpers";
+import { breaksPubTimeRule, canCreateContent } from "@/lib/utils";
+import { checkWriteLimit, prismaErrorCode, checkVersionConflict, pubTimeRequiredResponse } from "@/lib/api-helpers";
 import { commentInclude, commentOrderBy } from "@/lib/comments";
 
 export const dynamic = 'force-dynamic'
@@ -61,6 +61,14 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       );
     }
 
+    const existing = await prisma.video.findUnique({
+      where: { id },
+      select: { status: true, slug: true, onlinePubDate: true, onlinePubDateTBD: true },
+    });
+    if (existing && breaksPubTimeRule(existing, result.data)) {
+      return pubTimeRequiredResponse(existing.slug);
+    }
+
     const { onlinePubDate, storyId, version: clientVersion, ...rest } = result.data;
 
     if (storyId) {
@@ -85,7 +93,6 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
 
     // Track when a video is shelved for the 90-day auto-deletion clock
     if (rest.status === "SHELVED") {
-      const existing = await prisma.video.findUnique({ where: { id }, select: { status: true } });
       if (existing && existing.status !== "SHELVED") {
         data.shelvedAt = new Date();
       }

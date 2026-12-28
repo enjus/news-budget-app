@@ -9,6 +9,7 @@ import {
   dedupeVisualCredits,
   placedVisuals,
   nextRoundHourStamp,
+  breaksPubTimeRule,
   type DatedContentItem,
 } from "./utils"
 import type { StoryListItem } from "@/types"
@@ -251,5 +252,38 @@ describe("nextRoundHourStamp", () => {
 
   it("skips the hour that doesn't exist when daylight time starts", () => {
     expect(stamp("2026-03-08T09:30:00Z")).toBe("2026-03-08T03:00:00.000Z") // 1:30 AM PST
+  })
+})
+
+describe("breaksPubTimeRule", () => {
+  const date = "2026-12-28T15:00:00.000Z"
+  const dated = (status: string) => ({ status, onlinePubDate: date, onlinePubDateTBD: false })
+  const tbd = (status: string) => ({ status, onlinePubDate: null, onlinePubDateTBD: true })
+
+  it("refuses a status-only change to a timed status when the item is TBD", () => {
+    for (const status of ["SCHEDULED", "PUBLISHED_ITERATING", "PUBLISHED_FINAL"]) {
+      expect(breaksPubTimeRule(tbd("DRAFT"), { status }), status).toBe(true)
+      expect(breaksPubTimeRule(dated("DRAFT"), { status }), status).toBe(false)
+    }
+    expect(breaksPubTimeRule(tbd("DRAFT"), { status: "SHELVED" })).toBe(false)
+  })
+
+  it("refuses removing the date from a timed item, but not from a draft", () => {
+    const toTbd = { onlinePubDateTBD: true, onlinePubDate: null }
+    expect(breaksPubTimeRule(dated("SCHEDULED"), toTbd)).toBe(true)
+    expect(breaksPubTimeRule(dated("SCHEDULED"), { onlinePubDate: null })).toBe(true)
+    expect(breaksPubTimeRule(dated("DRAFT"), toTbd)).toBe(false)
+  })
+
+  it("judges a status and date sent together by the result", () => {
+    expect(breaksPubTimeRule(tbd("DRAFT"), { status: "SCHEDULED", onlinePubDateTBD: false, onlinePubDate: date })).toBe(false)
+    expect(breaksPubTimeRule(dated("SCHEDULED"), { status: "DRAFT", onlinePubDateTBD: true, onlinePubDate: null })).toBe(false)
+  })
+
+  it("lets an older published item with no date take unrelated edits, but not another timed status", () => {
+    expect(breaksPubTimeRule(tbd("PUBLISHED_FINAL"), {})).toBe(false)
+    expect(breaksPubTimeRule(tbd("PUBLISHED_FINAL"), { status: "PUBLISHED_FINAL" })).toBe(false)
+    expect(breaksPubTimeRule(tbd("PUBLISHED_FINAL"), { status: "PUBLISHED_ITERATING" })).toBe(true)
+    expect(breaksPubTimeRule(tbd("PUBLISHED_FINAL"), { status: "DRAFT" })).toBe(false)
   })
 })

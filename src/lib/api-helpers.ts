@@ -3,7 +3,7 @@ import { writeLimiter, WRITE_LIMIT, readLimiter, READ_LIMIT } from "./rate-limit
 import { getServerSession, type Session } from "next-auth"
 import type { z } from "zod"
 import { authOptions } from "./auth"
-import { hasAdminAccess } from "./utils"
+import { hasAdminAccess, PUB_TIME_REQUIRED_MESSAGE } from "./utils"
 
 // Off-budget draft privacy (view + write ownership gate) was deliberately
 // removed — see CLAUDE.md's "Off-budget draft visibility" design decision.
@@ -38,6 +38,15 @@ export async function checkVersionConflict(
   return NextResponse.json(
     { error: `This ${noun} was modified by another user. Please reload.`, version: exists.version },
     { status: 409 }
+  )
+}
+
+/** 400 for an update that fails breaksPubTimeRule(). Bulk status on Daily reads
+ *  `code` and `slug` to skip the item and name it. */
+export function pubTimeRequiredResponse(slug: string): NextResponse {
+  return NextResponse.json(
+    { error: PUB_TIME_REQUIRED_MESSAGE, code: "PUB_TIME_REQUIRED", slug },
+    { status: 400 }
   )
 }
 

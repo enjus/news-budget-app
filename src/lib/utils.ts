@@ -467,6 +467,22 @@ export function statusNeedsPubTime(status: unknown): boolean {
   return typeof status === "string" && PUB_TIME_STATUSES.includes(status);
 }
 
+/** Whether an update would leave a Scheduled/Updating/Published item with no
+ *  online publish time, judged against the saved item so a status-only or
+ *  date-only PATCH is caught too. An older item that's already in that state
+ *  can still take unrelated edits; only a new status or a removed date counts. */
+export function breaksPubTimeRule(
+  saved: { status: string; onlinePubDate: Date | string | null; onlinePubDateTBD: boolean },
+  patch: { status?: string; onlinePubDate?: string | null; onlinePubDateTBD?: boolean }
+): boolean {
+  const hadTime = !saved.onlinePubDateTBD && !!saved.onlinePubDate;
+  const touchesDate = patch.onlinePubDate !== undefined || patch.onlinePubDateTBD !== undefined;
+  // Same reading as the PATCH routes: no date in a date update means TBD.
+  const hasTime = touchesDate ? !patch.onlinePubDateTBD && !!patch.onlinePubDate : hadTime;
+  if (hasTime || !statusNeedsPubTime(patch.status ?? saved.status)) return false;
+  return hadTime || (patch.status !== undefined && patch.status !== saved.status);
+}
+
 export const PERSON_ROLE_LABELS: Record<string, string> = {
   REPORTER: "Reporter",
   EDITOR: "Editor",

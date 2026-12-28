@@ -403,8 +403,9 @@ function requirePubDateField(
 }
 
 // A Scheduled/Updating/Published item can't have a TBD online date. Like the
-// rule above, it only sees one payload: it covers creates and full form saves,
-// but not a status-only or date-only PATCH (bulk status, drag to TBD).
+// rule above, it only sees one payload: it covers creates and full form saves.
+// The PATCH routes check a status-only or date-only update against the saved
+// item with breaksPubTimeRule().
 function requirePubTimeForStatus(data: Record<string, unknown>, ctx: z.RefinementCtx) {
   if (data.onlinePubDateTBD === true && statusNeedsPubTime(data.status)) {
     ctx.addIssue({

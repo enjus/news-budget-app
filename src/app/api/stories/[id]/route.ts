@@ -5,10 +5,10 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { updateStorySchema } from "@/lib/validations";
-import { canCreateContent } from "@/lib/utils";
+import { breaksPubTimeRule, canCreateContent } from "@/lib/utils";
 import { settleVisualsForStoryDelete } from "@/lib/story-delete";
 import { notifyVisualAssigneesOfStoryDelete } from "@/lib/visual-notifications";
-import { checkWriteLimit, prismaErrorCode, checkVersionConflict } from "@/lib/api-helpers";
+import { checkWriteLimit, prismaErrorCode, checkVersionConflict, pubTimeRequiredResponse } from "@/lib/api-helpers";
 import { commentInclude, commentOrderBy } from "@/lib/comments";
 
 export const dynamic = 'force-dynamic'
@@ -63,6 +63,9 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
         pitchedAt: true,
         expiresAt: true,
         status: true,
+        slug: true,
+        onlinePubDate: true,
+        onlinePubDateTBD: true,
       },
     });
 
@@ -74,6 +77,10 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
         { error: "Validation failed", fieldErrors: result.error.flatten().fieldErrors },
         { status: 400 }
       );
+    }
+
+    if (existing && breaksPubTimeRule(existing, result.data)) {
+      return pubTimeRequiredResponse(existing.slug);
     }
 
     const { onlinePubDate, printPubDate, version: clientVersion, ...rest } = result.data;
