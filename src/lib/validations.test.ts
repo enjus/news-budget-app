@@ -1,11 +1,15 @@
 import { describe, it, expect } from "vitest"
 import {
   createPersonSchema,
+  createStorySchema,
+  createVideoSchema,
   createVisualSchema,
   requestVisualSchema,
   rosterLocationSchema,
   updatePersonSchema,
   updateRosterProfileSchema,
+  updateStorySchema,
+  updateVideoSchema,
   updateVisualSchema,
 } from "@/lib/validations"
 
@@ -255,5 +259,37 @@ describe("updateVisualSchema", () => {
   it("rejects unknown statuses and a null-clearable personId passes through", () => {
     expect(updateVisualSchema.safeParse({ status: "BOGUS" }).success).toBe(false)
     expect(updateVisualSchema.parse({ personId: null })).toEqual({ personId: null })
+  })
+})
+
+describe("scheduled/published items need a publish time", () => {
+  const base = { slug: "TEST", budgetLine: "A story" }
+  const date = "2026-12-28T15:00:00.000Z"
+  const schemas = { createStorySchema, updateStorySchema, createVideoSchema, updateVideoSchema }
+
+  for (const [name, schema] of Object.entries(schemas)) {
+    it(`${name}: rejects TBD in a timed status, on the date field`, () => {
+      for (const status of ["SCHEDULED", "PUBLISHED_ITERATING", "PUBLISHED_FINAL"]) {
+        const r = schema.safeParse({ ...base, status, onlinePubDateTBD: true, onlinePubDate: null })
+        expect(r.success, status).toBe(false)
+        if (!r.success) expect(r.error.flatten().fieldErrors).toHaveProperty("onlinePubDate")
+        expect(schema.safeParse({ ...base, status, onlinePubDateTBD: false, onlinePubDate: date }).success, status).toBe(true)
+      }
+    })
+
+    it(`${name}: still allows TBD in the works or shelved`, () => {
+      for (const status of ["DRAFT", "SHELVED"]) {
+        expect(schema.safeParse({ ...base, status, onlinePubDateTBD: true }).success, status).toBe(true)
+      }
+    })
+  }
+
+  it("rejects a create that leaves TBD out, since it defaults to true", () => {
+    expect(createStorySchema.safeParse({ ...base, status: "SCHEDULED" }).success).toBe(false)
+  })
+
+  it("leaves status-only and date-only updates alone", () => {
+    expect(updateStorySchema.safeParse({ status: "PUBLISHED_FINAL" }).success).toBe(true)
+    expect(updateStorySchema.safeParse({ onlinePubDateTBD: true, onlinePubDate: null }).success).toBe(true)
   })
 })

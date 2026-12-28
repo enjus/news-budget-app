@@ -3,7 +3,7 @@
 import { useRef, useState, useEffect, forwardRef, useImperativeHandle } from "react"
 import { useRouter } from "next/navigation"
 import { useSession } from "next-auth/react"
-import { useForm, Controller } from "react-hook-form"
+import { useForm, Controller, type FieldErrors } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { toast } from "sonner"
 import { useUnsavedChangesWarning } from "@/lib/hooks/useUnsavedChangesWarning"
@@ -26,7 +26,7 @@ import {
   type CreateStoryInput,
 } from "@/lib/validations"
 import { format } from "date-fns"
-import { STORY_STATUS_LABELS, PERSON_ROLE_LABELS, todayString, canEditPrint, cn, displayName, BUILTIN_INDICATORS } from "@/lib/utils"
+import { STORY_STATUS_LABELS, PERSON_ROLE_LABELS, todayString, canEditPrint, cn, displayName, BUILTIN_INDICATORS, nextRoundHourStamp, statusNeedsPubTime, PUB_TIME_REQUIRED_MESSAGE } from "@/lib/utils"
 import { useTags } from "@/lib/hooks/useTags"
 import { tagChipClass, humanizeTagKey } from "@/lib/tags"
 import { DateTimePicker } from "@/components/ui/date-time-picker"
@@ -85,6 +85,8 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
     handleSubmit,
     control,
     watch,
+    clearErrors,
+    getValues,
     setValue,
     formState: { errors, isSubmitting, isDirty },
   } = useForm<CreateStoryInput>({
@@ -168,6 +170,13 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
   const printPubDate = watch("printPubDate")
   const watchedStatus = watch("status")
   const watchedIsEnterprise = watch("isEnterprise")
+
+  // Scheduled/published with a TBD date: can't be saved (see requirePubTimeForStatus).
+  const missingPubTime = onlinePubDateTBD && statusNeedsPubTime(watchedStatus)
+  // Status auto-saves on its own in edit mode, so it's held back while the
+  // *saved* story has no pub time, and goes out with the date on Save Changes.
+  const holdStatus =
+    statusNeedsPubTime(watchedStatus) && (!story?.onlinePubDate || story.onlinePubDateTBD)
   const watchedAiContributed = watch("aiContributed")
 
   const { onBlur: slugOnBlur, ...slugRegister } = register("slug")
@@ -196,14 +205,19 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
       return
     }
     const prev = prevAutoSaveValues.current
-    const message = watchedStatus !== prev.status
+    const statusChanged = watchedStatus !== prev.status
+    const message = statusChanged && !holdStatus
       ? `Status → ${STORY_STATUS_LABELS[watchedStatus] ?? watchedStatus}`
       : "Saved"
     prevAutoSaveValues.current = { status: watchedStatus, isEnterprise: watchedIsEnterprise, aiContributed: watchedAiContributed }
+    if (statusChanged && holdStatus) {
+      toast.info("Set a publish time, then save your changes to update the status.")
+      return
+    }
     fetch(apiPath(`/api/stories/${story!.id}`), {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: watchedStatus, isEnterprise: watchedIsEnterprise, aiContributed: watchedAiContributed }),
+      body: JSON.stringify({ ...(holdStatus ? {} : { status: watchedStatus }), isEnterprise: watchedIsEnterprise, aiContributed: watchedAiContributed }),
     })
       .then((res) => res.ok ? res.json() : res.json().then((j) => { throw new Error(j?.error) }))
       .then((json) => {
@@ -215,8 +229,8 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
   }, [watchedStatus, watchedIsEnterprise, watchedAiContributed])
 
   useImperativeHandle(ref, () => ({
-    submitNormal: () => { notifyRef.current = false; draftRef.current = false; handleSubmit(onSubmit)() },
-    submitNotify: () => { notifyRef.current = true; draftRef.current = false; handleSubmit(onSubmit)() },
+    submitNormal: () => { notifyRef.current = false; draftRef.current = false; handleSubmit(onSubmit, onInvalid)() },
+    submitNotify: () => { notifyRef.current = true; draftRef.current = false; handleSubmit(onSubmit, onInvalid)() },
   }))
 
   // Toggle any indicator chip (Enterprise, AI Contributed, or an editorial tag).
@@ -251,6 +265,26 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
           .catch(() => toast.error(`Failed to add ${label}`))
       }
     }
+  }
+
+  // A blocked save must not leave its "notify"/"draft" choice behind for the
+  // next one. The date error gets a toast too: it can be off screen from the
+  // save buttons, and there's no input to focus while TBD is checked.
+  function onInvalid(errs: FieldErrors) {
+    notifyRef.current = false
+    draftRef.current = false
+    if (errs.onlinePubDate) toast.error(String(errs.onlinePubDate.message))
+  }
+
+  // Unchecking TBD usually means "now or soon", so start from the next round
+  // hour. Enterprise items are often days out, so those still need a deliberate
+  // pick. A date that's already there is never replaced.
+  function handleOnlineTBDChange(tbd: boolean) {
+    if (!tbd && !getValues("onlinePubDate") && !getValues("isEnterprise")) {
+      setValue("onlinePubDate", nextRoundHourStamp(), { shouldDirty: true })
+    }
+    setValue("onlinePubDateTBD", tbd, { shouldDirty: true })
+    clearErrors("onlinePubDate")
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -372,14 +406,14 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
       type="button"
       variant="outline"
       disabled={isSubmitting}
-      onClick={() => { draftRef.current = true; handleSubmit(onSubmit)() }}
+      onClick={() => { draftRef.current = true; handleSubmit(onSubmit, onInvalid)() }}
     >
       Save as Draft
     </Button>
   ) : null
 
   return (
-    <form id="story-form" onSubmit={handleSubmit(onSubmit)} className="space-y-5">
+    <form id="story-form" onSubmit={handleSubmit(onSubmit, onInvalid)} className="space-y-5">
 
       {/* Top action row — create mode only */}
       {!isEdit && (
@@ -572,7 +606,7 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
                 <Checkbox
                   id="sf-online-tbd"
                   checked={field.value}
-                  onCheckedChange={field.onChange}
+                  onCheckedChange={(checked) => handleOnlineTBDChange(checked === true)}
                 />
               )}
             />
@@ -594,9 +628,11 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
             />
           )}
         </div>
-        {errors.onlinePubDate && (
+        {missingPubTime ? (
+          <p className="text-xs text-destructive">{PUB_TIME_REQUIRED_MESSAGE}</p>
+        ) : errors.onlinePubDate && errors.onlinePubDate.message !== PUB_TIME_REQUIRED_MESSAGE ? (
           <p className="text-xs text-destructive">{String(errors.onlinePubDate.message)}</p>
-        )}
+        ) : null}
       </div>
 
       {/* Print/Online Newspaper Date — editable for admin/leadership only */}

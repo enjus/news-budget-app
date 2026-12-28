@@ -45,6 +45,8 @@ Stack is in `package.json`. Gotchas: use Prisma 5 (NOT v7; v7 broke SQLite with 
 
 **TBD content**: Items without a publication time have `onlinePubDateTBD: true` and float in a TBD bucket. A `TBD_CAP` (500) prevents unbounded queries.
 
+**Pub time in the story/video forms**: unchecking TBD prefills an empty online date with the next round Pacific hour (`nextRoundHourStamp()`), except on Enterprise items; it lives in the forms, not `DateTimePicker`, which visual requests share. Scheduled/Updating/Published items can't be saved with a TBD online date (`requirePubTimeForStatus()` in `validations.ts`). Because status auto-saves in edit mode, the forms hold a timed status back until the saved item has a date. The rule sees one payload at a time, so status-only and date-only PATCHes (bulk status on Daily, dragging to TBD) are *not* covered.
+
 **"Today" boundary**: Always use `todayString()` (`src/lib/utils.ts`, Pacific-time) to compute "today" for upcoming/past splits — never `format(new Date(), "yyyy-MM-dd")` or other browser-local-time formatting. Mixing the two causes near-midnight categorization bugs when client and server disagree on the boundary.
 
 **Comment timestamps vs. pub dates**: `formatPubDate()` reads `getUTC*` because pub times are "newsroom time encoded as UTC". A `Comment.createdAt` is a *genuine* instant, so it must be formatted with `formatTimestampPacific()` (Intl + `America/Los_Angeles`) instead — using `formatPubDate()` on it would display the wrong time.

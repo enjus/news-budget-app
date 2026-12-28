@@ -108,6 +108,8 @@ export function DateTimePicker({ value, onChange, className }: DateTimePickerPro
       <PopoverContent className="w-auto p-0" align="start">
         <Calendar
           mode="single"
+          // Clicking the selected day keeps it, instead of clearing the date.
+          required
           selected={date}
           onSelect={setDate}
           initialFocus

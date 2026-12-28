@@ -8,6 +8,7 @@ import {
   formatBudgetLineCopy,
   dedupeVisualCredits,
   placedVisuals,
+  nextRoundHourStamp,
   type DatedContentItem,
 } from "./utils"
 import type { StoryListItem } from "@/types"
@@ -224,5 +225,31 @@ describe("isNotifiablePerson / hasNotifiableTeam", () => {
   it("leaves out the poster, case-insensitively, like the server", () => {
     expect(hasNotifiableTeam([{ person: staff }], [], "A@X.com")).toBe(false)
     expect(hasNotifiableTeam([{ person: staff }], [], "someone@else.com")).toBe(true)
+  })
+})
+
+describe("nextRoundHourStamp", () => {
+  const stamp = (iso: string) => nextRoundHourStamp(new Date(iso))
+
+  it("rounds up to the next Pacific hour, stored as newsroom time in UTC", () => {
+    expect(stamp("2026-12-28T22:20:00Z")).toBe("2026-12-28T15:00:00.000Z") // 2:20 PM PST
+    expect(stamp("2026-07-01T21:59:59Z")).toBe("2026-07-01T15:00:00.000Z") // 2:59 PM PDT
+  })
+
+  it("moves on a full hour when it's exactly on the hour", () => {
+    expect(stamp("2026-12-28T22:00:00Z")).toBe("2026-12-28T15:00:00.000Z")
+  })
+
+  it("rolls over to midnight tomorrow, including across a year", () => {
+    expect(stamp("2026-12-29T07:20:00Z")).toBe("2026-12-29T00:00:00.000Z") // Dec 28, 11:20 PM
+    expect(stamp("2027-01-01T07:20:00Z")).toBe("2027-01-01T00:00:00.000Z") // Dec 31, 11:20 PM
+  })
+
+  it("uses the Pacific date in the evening, when UTC is already tomorrow", () => {
+    expect(stamp("2026-12-29T04:20:00Z")).toBe("2026-12-28T21:00:00.000Z") // Dec 28, 8:20 PM
+  })
+
+  it("skips the hour that doesn't exist when daylight time starts", () => {
+    expect(stamp("2026-03-08T09:30:00Z")).toBe("2026-03-08T03:00:00.000Z") // 1:30 AM PST
   })
 })

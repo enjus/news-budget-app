@@ -195,6 +195,24 @@ export function pacificDateString(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+const PACIFIC_YMDH = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Los_Angeles",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  hourCycle: "h23",
+});
+
+/** The next round hour in the newsroom, as a pub-time stamp ("newsroom time
+ *  encoded as UTC"): 2:20 PM Pacific -> "...T15:00:00.000Z". Late at night it
+ *  rolls over to midnight tomorrow. Prefills the date when TBD is unchecked. */
+export function nextRoundHourStamp(now = new Date()): string {
+  const parts = PACIFIC_YMDH.formatToParts(new Date(now.getTime() + 60 * 60 * 1000));
+  const get = (type: string) => parts.find((p) => p.type === type)!.value;
+  return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:00:00.000Z`;
+}
+
 /** Minimal shape needed to classify/format a "content item" by its online pub
  *  date — satisfied by PersonContentItem (see /api/people/[id]/content) and
  *  anything shaped like it (draft stories/videos, StoryListItem, etc). Date is
@@ -439,6 +457,15 @@ export const STORY_STATUS_LABELS: Record<string, string> = {
   PUBLISHED_FINAL: "Published (Final)",
   SHELVED: "Shelved",
 };
+
+/** Statuses that by definition have an online publish time, so it can't be TBD. */
+const PUB_TIME_STATUSES = ["SCHEDULED", "PUBLISHED_ITERATING", "PUBLISHED_FINAL"];
+
+export const PUB_TIME_REQUIRED_MESSAGE = "Scheduled and published items need a publish time";
+
+export function statusNeedsPubTime(status: unknown): boolean {
+  return typeof status === "string" && PUB_TIME_STATUSES.includes(status);
+}
 
 export const PERSON_ROLE_LABELS: Record<string, string> = {
   REPORTER: "Reporter",
