@@ -1,7 +1,8 @@
 import Link from "next/link"
 import { Badge } from "@/components/ui/badge"
 import { formatPubDate } from "@/lib/utils"
-import { VISUAL_TYPE_LABELS, type VisualTypeValue } from "@/lib/visual-types"
+import { requestDisplayName } from "@/lib/visual-requests"
+import { visualTypeLabel } from "@/lib/visual-types"
 import type { VisualRequestListItem } from "@/types/index"
 import { UrgentBadge, VisualStatusBadge } from "./VisualStatusBadge"
 
@@ -24,7 +25,7 @@ export function RequestRow({ request: r }: { request: VisualRequestListItem }) {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <div className="flex shrink-0 items-center gap-1.5">
           <Badge variant={r.type === "PHOTO" ? "default" : "secondary"}>
-            {VISUAL_TYPE_LABELS[r.type as VisualTypeValue] ?? r.type}
+            {visualTypeLabel(r.type, r.status)}
           </Badge>
           <VisualStatusBadge status={r.status} />
           {r.priority === "URGENT" && <UrgentBadge />}
@@ -34,7 +35,7 @@ export function RequestRow({ request: r }: { request: VisualRequestListItem }) {
           href={`/requests/${r.id}`}
           className="min-w-[12rem] flex-1 truncate text-sm font-medium after:absolute after:inset-0 after:content-['']"
         >
-          {r.description || "(no description)"}
+          {requestDisplayName(r)}
         </Link>
 
         {r.story ? (

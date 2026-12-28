@@ -5,8 +5,9 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useSession } from "next-auth/react"
 import { toast } from "sonner"
-import { ArrowLeft, Ban, CheckCircle2, Hand, Link2, Pencil, Play, StickyNote, Trash2, Undo2, XCircle } from "lucide-react"
+import { ArrowLeft, Ban, CheckCircle2, ExternalLink, Hand, Link2, Pencil, Play, StickyNote, Trash2, Undo2, XCircle } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
   Dialog,
@@ -30,9 +31,18 @@ import { PersonSelect } from "@/components/people/PersonSelect"
 import { VisualRequestForm } from "@/components/story/VisualRequestForm"
 import { apiPath } from "@/lib/api-path"
 import { formatPubDate, formatTimestampPacific } from "@/lib/utils"
-import { availableVisualActions, DESK_NOTE_MAX, visualLinks, type VisualButton } from "@/lib/visual-requests"
+import {
+  availableVisualActions,
+  deliveredLinkLabel,
+  deliveredLinkRowLabel,
+  DESK_NOTE_MAX,
+  linkHref,
+  parseDataUrl,
+  visualLinks,
+  type VisualButton,
+} from "@/lib/visual-requests"
 import { VisualLinkList } from "./VisualLinkList"
-import { VISUAL_TYPE_LABELS, type VisualTypeValue } from "@/lib/visual-types"
+import { visualTypeLabel } from "@/lib/visual-types"
 import type { VisualRequestDetail } from "@/types/index"
 import { AttachStoryDialog } from "./AttachStoryDialog"
 import { UrgentBadge, VisualStatusBadge } from "./VisualStatusBadge"
@@ -79,6 +89,63 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   )
 }
 
+/** An https link, re-checked before it becomes an href; shown as text if it somehow fails. */
+function SafeLink({ url }: { url: string | null }) {
+  if (!url) return null
+  const href = linkHref(url)
+  if (!href) return <>{url}</>
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" className="break-all underline underline-offset-2">
+      {href}
+    </a>
+  )
+}
+
+const yesNo = (v: boolean | null) => (v === null ? null : v ? "Yes" : "No")
+
+/**
+ * The Video edit fields (docs/video-edit-requests.md §2), after the
+ * description. Nothing for other types, or for a VIDEO request filed before
+ * the fields existed.
+ */
+function VideoEditBlock({ request }: { request: VisualRequestDetail }) {
+  if (request.type !== "VIDEO") return null
+  const any = [
+    request.videoHeadline,
+    request.videoDescription,
+    request.videoShotByRequester,
+    request.videoWithStory,
+    request.videoEvergreen,
+    request.footageUrl,
+  ].some((v) => v !== null && v !== "")
+  if (!any) return null
+  const shotBy =
+    request.videoShotByRequester === null ? null : request.videoShotByRequester ? (
+      "The requester"
+    ) : (
+      <>
+        Not the requester{request.videoCredit && <>. Credit: {request.videoCredit}</>}
+        {request.videoPermission && <span className="block text-muted-foreground">Written permission confirmed</span>}
+      </>
+    )
+  return (
+    <section aria-label="Video edit" className="space-y-1">
+      <h2 className="text-sm font-medium">Video edit</h2>
+      <dl className="divide-y rounded-lg border px-4 py-1">
+        <Row label="Suggested headline">{request.videoHeadline}</Row>
+        <Row label="Suggested description">
+          {request.videoDescription && <span className="whitespace-pre-wrap">{request.videoDescription}</span>}
+        </Row>
+        <Row label="Shot by">{shotBy}</Row>
+        <Row label="Video link">{request.videoSourceUrl && <SafeLink url={request.videoSourceUrl} />}</Row>
+        <Row label="Publish with story">{yesNo(request.videoWithStory)}</Row>
+        <Row label="Evergreen">{yesNo(request.videoEvergreen)}</Row>
+        <Row label="Footage folder">{request.footageUrl && <SafeLink url={request.footageUrl} />}</Row>
+      </dl>
+    </section>
+  )
+}
+
 /**
  * A visual request's page (/requests/[id]): the one place its lifecycle is
  * worked. Buttons come from availableVisualActions(), so each one shown is an
@@ -100,11 +167,18 @@ export function RequestDetail({ request, onUpdate }: RequestDetailProps) {
   // "Edit desk note" later on: saved alone, and sends no email.
   const [noteOpen, setNoteOpen] = useState(false)
   const [noteDraft, setNoteDraft] = useState("")
+  // Mark delivered (with an optional finished-work link), or adding/fixing the
+  // link on a request that's already delivered: one dialog, two modes.
+  const [deliverMode, setDeliverMode] = useState<"deliver" | "link" | null>(null)
+  const [linkDraft, setLinkDraft] = useState("")
 
   const actor = session?.user ? { role: session.user.appRole, personId: session.user.personId ?? null } : null
   const buttons = new Set<VisualButton>(actor ? availableVisualActions(actor, request) : [])
 
-  const typeLabel = VISUAL_TYPE_LABELS[request.type as VisualTypeValue] ?? request.type
+  const typeLabel = visualTypeLabel(request.type, request.status)
+  // A Video edit may have no description; its suggested headline stands in.
+  const lead = request.description || (request.type === "VIDEO" ? request.videoHeadline : null)
+  const parsedLink = parseDataUrl(linkDraft)
   // `links`, or the legacy single dataUrl on an older request.
   const links = visualLinks(request)
 
@@ -176,6 +250,23 @@ export function RequestDetail({ request, onUpdate }: RequestDetailProps) {
     }
   }
 
+  function openDeliver(mode: "deliver" | "link") {
+    setLinkDraft(mode === "link" ? (request.deliveredUrl ?? "") : "")
+    setDeliverMode(mode)
+  }
+
+  async function handleDeliver() {
+    if (!parsedLink.ok || !deliverMode) return
+    const ok =
+      deliverMode === "deliver"
+        ? await patch(
+            parsedLink.value ? { status: "DELIVERED", deliveredUrl: parsedLink.value } : { status: "DELIVERED" },
+            "Marked delivered",
+          )
+        : await patch({ deliveredUrl: parsedLink.value }, parsedLink.value ? "Link saved" : "Link removed")
+    if (ok) setDeliverMode(null)
+  }
+
   // The assign block is its own section; the rest are buttons in one row.
   const hasActions = [...buttons].some((b) => b !== "assign")
 
@@ -195,8 +286,10 @@ export function RequestDetail({ request, onUpdate }: RequestDetailProps) {
           <VisualStatusBadge status={request.status} />
           {request.priority === "URGENT" && <UrgentBadge />}
         </div>
-        {request.description && <p className="whitespace-pre-wrap text-base">{request.description}</p>}
+        {lead && <p className="whitespace-pre-wrap text-base">{lead}</p>}
       </header>
+
+      <VideoEditBlock request={request} />
 
       <section className="rounded-lg border px-4 py-3">
         {request.story ? (
@@ -267,8 +360,13 @@ export function RequestDetail({ request, onUpdate }: RequestDetailProps) {
             </Button>
           )}
           {buttons.has("deliver") && (
-            <Button size="sm" disabled={busy} onClick={() => patch({ status: "DELIVERED" }, "Marked delivered")}>
+            <Button size="sm" disabled={busy} onClick={() => openDeliver("deliver")}>
               <CheckCircle2 className="size-4" /> Mark delivered
+            </Button>
+          )}
+          {buttons.has("deliveredLink") && (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => openDeliver("link")}>
+              <ExternalLink className="size-4" /> {request.deliveredUrl ? "Edit finished link" : "Add finished link"}
             </Button>
           )}
           {buttons.has("release") && (
@@ -365,6 +463,9 @@ export function RequestDetail({ request, onUpdate }: RequestDetailProps) {
           {links.length > 0 ? <VisualLinkList links={links} /> : null}
         </Row>
         <Row label="Notes">{request.notes && <span className="whitespace-pre-wrap">{request.notes}</span>}</Row>
+        <Row label={deliveredLinkRowLabel(request.type)}>
+          {request.status === "DELIVERED" && request.deliveredUrl ? <SafeLink url={request.deliveredUrl} /> : null}
+        </Row>
         <Row label="Decline reason">{request.status === "DECLINED" ? request.declineReason : null}</Row>
         <Row label="Last updated">{formatTimestampPacific(request.updatedAt)}</Row>
       </dl>
@@ -408,6 +509,58 @@ export function RequestDetail({ request, onUpdate }: RequestDetailProps) {
             </Button>
             <Button variant="destructive" onClick={handleDecline} disabled={busy || !declineReason.trim()}>
               Decline
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={deliverMode !== null} onOpenChange={(open) => !open && setDeliverMode(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {deliverMode === "deliver" ? "Mark delivered?" : request.deliveredUrl ? "Edit the finished link" : "Add the finished link"}
+            </DialogTitle>
+            <DialogDescription>
+              {deliverMode === "deliver"
+                ? "The requester and editor are emailed that it's done. Add a link to the finished work if there is one."
+                : "Shown on the request. Saving a change here doesn't send an email."}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="delivered-url">
+              {deliveredLinkLabel(request.type)}
+              {deliverMode === "deliver" && <span className="font-normal text-muted-foreground"> (optional)</span>}
+            </Label>
+            <Input
+              id="delivered-url"
+              type="url"
+              inputMode="url"
+              autoComplete="off"
+              placeholder="https://"
+              value={linkDraft}
+              onChange={(e) => setLinkDraft(e.target.value)}
+              aria-invalid={!parsedLink.ok}
+              aria-describedby={!parsedLink.ok ? "delivered-url-error" : undefined}
+            />
+            {!parsedLink.ok && (
+              <p id="delivered-url-error" className="text-xs text-destructive">
+                {parsedLink.error}
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setDeliverMode(null)} disabled={busy}>
+              Cancel
+            </Button>
+            <Button
+              onClick={handleDeliver}
+              disabled={
+                busy ||
+                !parsedLink.ok ||
+                (deliverMode === "link" && (parsedLink.value ?? null) === (request.deliveredUrl ?? null))
+              }
+            >
+              {deliverMode === "deliver" ? "Mark delivered" : "Save"}
             </Button>
           </DialogFooter>
         </DialogContent>

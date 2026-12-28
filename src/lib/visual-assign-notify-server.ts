@@ -6,6 +6,7 @@
 
 import { sendEmail } from "@/lib/email"
 import { prisma } from "@/lib/prisma"
+import { VIDEO_EDIT_SELECT } from "@/lib/visual-requests"
 import { loadDeskRouting } from "@/lib/visual-desk-routing-server"
 import {
   assigneeNoticeEmail,
@@ -55,6 +56,7 @@ export async function notifyVisualAssignment(
         links: true,
         dataUrl: true,
         deskNote: true,
+        ...VIDEO_EDIT_SELECT,
         personId: true,
         person: { select: personSelect },
         requestedBy: { select: personSelect },

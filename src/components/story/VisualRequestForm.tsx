@@ -12,8 +12,21 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { PersonSelect } from "@/components/people/PersonSelect"
 import { apiPath } from "@/lib/api-path"
 import { useUnsavedChangesWarning } from "@/lib/hooks/useUnsavedChangesWarning"
-import { VISUAL_LINKS_MAX, parseVisualLinks, visualLinks } from "@/lib/visual-requests"
-import { VISUAL_TYPE_LABELS, type VisualTypeValue } from "@/lib/visual-types"
+import {
+  VISUAL_LINKS_MAX,
+  parseVisualLinks,
+  videoEditProblems,
+  visualLinks,
+  type VideoEditField,
+  type VideoEditFields as VideoEditColumns,
+} from "@/lib/visual-requests"
+import { REQUEST_TYPE_LABELS, type VisualTypeValue } from "@/lib/visual-types"
+import {
+  VideoEditFields,
+  videoEditBody,
+  videoEditFormState,
+  type VideoEditFormState,
+} from "@/components/visuals/VideoEditFields"
 
 export const UNLINKED_ACCOUNT_MESSAGE =
   "Your account isn't linked to a Person yet. Ask an admin to link it before filing a visual request."
@@ -22,7 +35,7 @@ const TEXTAREA_CLASS =
   "w-full rounded-md border bg-background px-3 py-2 text-base ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 md:text-sm"
 
 /** The fields of a request that "Edit details" can change, as GET /api/visuals/[id] returns them. */
-export interface EditableRequestFields {
+export interface EditableRequestFields extends VideoEditColumns {
   type: string
   priority: string
   description: string | null
@@ -122,6 +135,11 @@ export function VisualRequestForm({
   })
   const [nextLinkKey, setNextLinkKey] = useState(VISUAL_LINKS_MAX + 1)
   const [submitting, setSubmitting] = useState(false)
+  // Video edit fields (shown only when Type is Video edit), and whether to show
+  // their problems yet: only after a first try, so a new form isn't all red.
+  const [video, setVideo] = useState<VideoEditFormState>(() => videoEditFormState(initial))
+  const [attempted, setAttempted] = useState(false)
+  const isVideo = type === "VIDEO"
 
   // Same checks the server runs (requestVisualSchema, via parseVisualLinks);
   // the inline errors just save a round trip. Errors are keyed by row position.
@@ -130,7 +148,16 @@ export function VisualRequestForm({
   if (!links.ok) for (const e of links.errors) if (e.index !== null) linkErrors.set(e.index, e.message)
   const listError = !links.ok ? links.errors.find((e) => e.index === null)?.message : undefined
   const hasDescription = description.trim() !== ""
-  const canSubmit = sessionStatus === "authenticated" && !unlinked && hasDescription && links.ok && !submitting
+  // The server's request rules (videoEditProblems), run here for inline errors.
+  // No uploads yet, so footage means a folder link or the online link.
+  const problems = videoEditProblems({ type, description, ...videoEditBody(video), fileCount: 0 })
+  const problemByField = new Map<VideoEditField, string>()
+  for (const p of problems) if (!problemByField.has(p.field)) problemByField.set(p.field, p.message)
+  const shownProblems = attempted ? problemByField : new Map<VideoEditField, string>()
+  // A missing description keeps the button disabled, as before; a Video edit's
+  // many required fields are reported on the first try instead.
+  const canSubmit =
+    sessionStatus === "authenticated" && !unlinked && (isVideo || hasDescription) && links.ok && !submitting
 
   function setLink(index: number, value: string) {
     setLinkRows((rows) => rows.map((r, i) => (i === index ? { ...r, value } : r)))
@@ -150,6 +177,10 @@ export function VisualRequestForm({
   const [saved, setSaved] = useState(false)
   const dirty =
     [description, location, notes, ...linkRows.map((r) => r.value)].some((v) => v.trim() !== "") ||
+    (isVideo &&
+      [video.videoHeadline, video.videoDescription, video.videoCredit, video.videoSourceUrl, video.footageUrl].some(
+        (v) => v.trim() !== "",
+      )) ||
     eventDateTime !== null ||
     deadline !== null ||
     editorId !== null
@@ -157,6 +188,11 @@ export function VisualRequestForm({
 
   async function handleSubmit() {
     if (!canSubmit || !links.ok) return
+    if (problems.length > 0) {
+      setAttempted(true)
+      toast.error(problems.length === 1 ? problems[0].message : "Some required fields are missing. See the form.")
+      return
+    }
     setSubmitting(true)
     try {
       let res: Response
@@ -173,6 +209,9 @@ export function VisualRequestForm({
           notes: notes.trim() || null,
           links: links.value,
           editorId,
+          // Every video field for a Video edit; none otherwise (changing the type
+          // away from Video edit makes the server clear them).
+          ...(isVideo ? videoEditBody(video) : {}),
         }
         res = await fetch(apiPath(`/api/visuals/${editing.id}`), {
           method: "PATCH",
@@ -180,7 +219,9 @@ export function VisualRequestForm({
           body: JSON.stringify(body),
         })
       } else {
-        const body: Record<string, unknown> = { status: "REQUESTED", type, priority, description: description.trim() }
+        const body: Record<string, unknown> = { status: "REQUESTED", type, priority }
+        if (description.trim()) body.description = description.trim()
+        if (isVideo) Object.assign(body, videoEditBody(video))
         if (eventDateTime) body.eventDateTime = eventDateTime
         if (location.trim()) body.location = location.trim()
         if (deadline) body.deadline = deadline
@@ -195,7 +236,11 @@ export function VisualRequestForm({
       }
       if (!res.ok) {
         const json = await res.json().catch(() => ({}))
-        throw new Error(json?.error ?? `Failed to ${editing ? "save request" : "file request"} (${res.status})`)
+        // A 400 names its problems per field; the first is more useful than "Validation failed".
+        const fieldMessage = json?.fieldErrors
+          ? (Object.values(json.fieldErrors as Record<string, string[]>).flat()[0] as string | undefined)
+          : undefined
+        throw new Error(fieldMessage ?? json?.error ?? `Failed to ${editing ? "save request" : "file request"} (${res.status})`)
       }
       const json = await res.json().catch(() => ({}))
       setSaved(true)
@@ -222,13 +267,13 @@ export function VisualRequestForm({
         <div className="space-y-1.5">
           <Label>Type</Label>
           <Select value={type} onValueChange={(v) => setType(v as VisualTypeValue)}>
-            <SelectTrigger className="h-8 w-[110px]">
+            <SelectTrigger className="h-8 w-[130px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {(Object.keys(VISUAL_TYPE_LABELS) as VisualTypeValue[]).map((t) => (
+              {(Object.keys(REQUEST_TYPE_LABELS) as VisualTypeValue[]).map((t) => (
                 <SelectItem key={t} value={t}>
-                  {VISUAL_TYPE_LABELS[t]}
+                  {REQUEST_TYPE_LABELS[t]}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -249,28 +294,48 @@ export function VisualRequestForm({
         </div>
 
         <div className="min-w-[200px] flex-1 space-y-1.5">
-          <Label htmlFor="vr-description">What do you need?</Label>
+          <Label htmlFor="vr-description">What do you need?{isVideo && " (optional)"}</Label>
           <textarea
             id="vr-description"
             className={TEXTAREA_CLASS}
             rows={2}
             maxLength={500}
             autoComplete="off"
-            required
-            aria-required
-            placeholder="e.g. Photos of the new light-rail station before Tuesday's opening"
+            required={!isVideo}
+            aria-required={!isVideo}
+            placeholder={
+              isVideo
+                ? "e.g. A 60-second vertical cut for social"
+                : "e.g. Photos of the new light-rail station before Tuesday's opening"
+            }
             value={description}
             onChange={(e) => setDescription(e.target.value)}
           />
-          {!hasDescription && (
+          {isVideo ? (
             <p className="text-xs text-muted-foreground">
-              {standalone
-                ? "Required: say what the visuals desk should produce, and what it's for."
-                : "Required: say what the visuals desk should produce."}
+              Optional: anything about the edit itself, such as length or vertical for social.
             </p>
+          ) : (
+            !hasDescription && (
+              <p className="text-xs text-muted-foreground">
+                {standalone
+                  ? "Required: say what the visuals desk should produce, and what it's for."
+                  : "Required: say what the visuals desk should produce."}
+              </p>
+            )
           )}
         </div>
       </div>
+
+      <p className="-mt-1 text-xs text-muted-foreground">Photographers shoot video too when it makes sense.</p>
+
+      {isVideo && (
+        <VideoEditFields
+          value={video}
+          onChange={(patch) => setVideo((v) => ({ ...v, ...patch }))}
+          errors={shownProblems}
+        />
+      )}
 
       <div className="flex flex-wrap items-end gap-3">
         <div className="space-y-1.5">
@@ -292,6 +357,7 @@ export function VisualRequestForm({
         <div className="space-y-1.5">
           <Label>Needed by</Label>
           <OptionalDateTime value={deadline} onChange={setDeadline} />
+          {isVideo && <p className="text-xs text-muted-foreground">Expected publish date</p>}
         </div>
         <div className="w-[200px] space-y-1.5">
           <Label htmlFor="vr-editor">Editor (optional)</Label>
@@ -304,6 +370,7 @@ export function VisualRequestForm({
             placeholder="No editor"
             noneLabel="No editor"
           />
+          {isVideo && <p className="text-xs text-muted-foreground">Words editor</p>}
         </div>
       </div>
 
@@ -315,7 +382,11 @@ export function VisualRequestForm({
           rows={2}
           maxLength={2000}
           autoComplete="off"
-          placeholder="Contact on site, shots you need, anything else the desk should know"
+          placeholder={
+            isVideo
+              ? "Timeline and priority: when should it run, and how urgent is it?"
+              : "Contact on site, shots you need, anything else the desk should know"
+          }
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
         />

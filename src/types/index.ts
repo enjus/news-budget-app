@@ -201,6 +201,18 @@ export interface VisualRequestDetail {
   declineReason: string | null;
   /** The desk's note for the photographer and reporter; separate from the requester's `notes`. */
   deskNote: string | null;
+  /** Video edit fields (type VIDEO; docs/video-edit-requests.md §2), null on other types. */
+  videoHeadline: string | null;
+  videoDescription: string | null;
+  videoShotByRequester: boolean | null;
+  videoCredit: string | null;
+  videoSourceUrl: string | null;
+  videoPermission: boolean | null;
+  videoWithStory: boolean | null;
+  videoEvergreen: boolean | null;
+  footageUrl: string | null;
+  /** "Link to the finished work", set when delivered. */
+  deliveredUrl: string | null;
   personId: string | null;
   requestedById: string | null;
   editorId: string | null;
@@ -227,6 +239,8 @@ export interface VisualRequestListItem {
   status: string;
   priority: string;
   description: string | null;
+  /** A Video edit's suggested headline: the row shows it when there's no description. */
+  videoHeadline: string | null;
   /** Newsroom time encoded as UTC, like pub dates. */
   eventDateTime: string | null;
   location: string | null;

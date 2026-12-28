@@ -20,6 +20,9 @@ const listSelect = {
   status: true,
   priority: true,
   description: true,
+  // A Video edit may have no description; the row shows its suggested headline
+  // instead (requestDisplayName). The other video fields stay on the detail page.
+  videoHeadline: true,
   eventDateTime: true,
   location: true,
   deadline: true,

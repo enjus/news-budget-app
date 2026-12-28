@@ -3,7 +3,16 @@ import { isBeforeScheduleStart, SCHEDULE_START_LABEL } from "@/lib/schedule";
 import { TAG_COLOR_KEYS, TAG_ICON_KEYS, TAG_KEY_PATTERN, RESERVED_TAG_KEYS, labelToTagKey } from "@/lib/tags";
 import { normalizeHandle, normalizePhone, SOCIAL_PLATFORM_LABELS, type SocialPlatform } from "@/lib/roster";
 import { ROSTER_LANGUAGE_CODES } from "@/lib/languages";
-import { DESK_NOTE_MAX, VISUAL_STATUSES, parseDataUrl, parseVisualLinks } from "@/lib/visual-requests";
+import {
+  DESK_NOTE_MAX,
+  VIDEO_CREDIT_MAX,
+  VIDEO_DESCRIPTION_MAX,
+  VIDEO_HEADLINE_MAX,
+  VISUAL_STATUSES,
+  parseDataUrl,
+  parseVisualLinks,
+  videoEditProblems,
+} from "@/lib/visual-requests";
 
 // ─── Shared length limits ──────────────────────────────────────────────────────
 // Story/video notes double as a pitch's "Source material & contact" field, where
@@ -592,22 +601,27 @@ export const createVisualSchema = z.object({
 export const VisualStatusEnum = z.enum(VISUAL_STATUSES);
 export const VisualPriorityEnum = z.enum(["NORMAL", "URGENT"]);
 
+// One https link (parseDataUrl). Absent stays undefined (so a PATCH leaves it
+// alone); blank becomes null (clears it); anything else must pass parseDataUrl()
+// and is stored normalized.
+const httpsLinkField = () =>
+  z
+    .string()
+    .nullable()
+    .optional()
+    .transform((value, ctx) => {
+      if (value === undefined) return undefined;
+      const parsed = parseDataUrl(value);
+      if (!parsed.ok) {
+        ctx.addIssue({ code: "custom", message: parsed.error });
+        return z.NEVER;
+      }
+      return parsed.value;
+    });
+
 // Legacy single "Link to data", still accepted from older clients and mapped
-// into `links` by linksFromInput(). Absent stays undefined (so a PATCH leaves it
-// alone); blank becomes null (clears it); anything else must pass parseDataUrl().
-const dataUrlField = z
-  .string()
-  .nullable()
-  .optional()
-  .transform((value, ctx) => {
-    if (value === undefined) return undefined;
-    const parsed = parseDataUrl(value);
-    if (!parsed.ok) {
-      ctx.addIssue({ code: "custom", message: parsed.error });
-      return z.NEVER;
-    }
-    return parsed.value;
-  });
+// into `links` by linksFromInput().
+const dataUrlField = httpsLinkField();
 
 // "Links": the whole list, replacing what's stored ([] clears it). Blanks are
 // dropped and each entry must pass parseDataUrl(), via parseVisualLinks(); a
@@ -640,21 +654,55 @@ const visualRequestDetails = {
   dataUrl: dataUrlField,
   // The request's editor (optional); null clears it on a PATCH.
   editorId: z.string().cuid().nullable().optional(),
+  // Video edit fields (docs/video-edit-requests.md §2). Lengths are checked
+  // here per field; which are required, and the "not shot by the requester"
+  // and footage rules, are videoEditProblems()'s: on filing (below) and, for a
+  // PATCH, by the route against the merged row. Other types store them as null.
+  videoHeadline: z.string().trim().max(VIDEO_HEADLINE_MAX, `The suggested headline must be ${VIDEO_HEADLINE_MAX} characters or fewer`).nullable().optional(),
+  videoDescription: z
+    .string()
+    .trim()
+    .max(VIDEO_DESCRIPTION_MAX, `The suggested description must be ${VIDEO_DESCRIPTION_MAX.toLocaleString("en-US")} characters or fewer`)
+    .nullable()
+    .optional(),
+  videoShotByRequester: z.boolean().nullable().optional(),
+  videoCredit: z.string().trim().max(VIDEO_CREDIT_MAX, `The credit must be ${VIDEO_CREDIT_MAX} characters or fewer`).nullable().optional(),
+  videoSourceUrl: httpsLinkField(),
+  videoPermission: z.boolean().nullable().optional(),
+  videoWithStory: z.boolean().nullable().optional(),
+  videoEvergreen: z.boolean().nullable().optional(),
+  footageUrl: httpsLinkField(),
 };
 
 /**
  * POST body for filing a request: `status: "REQUESTED"`. No personId — the
  * assignee is chosen later. Unlike a plain "Add" visual (createVisualSchema),
  * a request must say what's needed: the description is the one thing the
- * visuals desk reads before anything else, so it can't be blank.
+ * visuals desk reads before anything else, so it can't be blank. A Video edit
+ * is the exception: its suggested headline stands in (decision 2, Dec 22).
+ * That rule and the Video edit rules are videoEditProblems()'s.
  */
-export const requestVisualSchema = z.object({
-  status: z.literal("REQUESTED"),
-  type: VisualTypeEnum,
-  description: z.string().trim().min(1, "Describe what you need").max(500),
-  priority: VisualPriorityEnum.default("NORMAL"),
-  ...visualRequestDetails,
-});
+export const requestVisualSchema = z
+  .object({
+    status: z.literal("REQUESTED"),
+    type: VisualTypeEnum,
+    description: z.string().trim().max(500).nullable().optional(),
+    priority: VisualPriorityEnum.default("NORMAL"),
+    // "Files will be uploaded right after filing": counts as footage for a
+    // Video edit. Refused until footage uploads ship (PR B); the route will
+    // then accept it only when uploads are enabled on the server.
+    filesQueued: z.boolean().optional(),
+    ...visualRequestDetails,
+  })
+  .superRefine((v, ctx) => {
+    // Queued files don't count while they're refused, so the footage rule still applies.
+    for (const p of videoEditProblems({ ...v, filesQueued: false })) {
+      ctx.addIssue({ code: "custom", path: [p.field], message: p.message });
+    }
+    if (v.filesQueued) {
+      ctx.addIssue({ code: "custom", path: ["filesQueued"], message: "Footage uploads aren't available yet" });
+    }
+  });
 
 /**
  * PATCH body. Spelled out rather than `createVisualSchema.partial()`: Zod v4's
@@ -674,6 +722,9 @@ export const updateVisualSchema = z
     // The desk's note for the photographer and reporter (Ryan, Dec 2), separate
     // from the requester's notes. Trimmed; the route stores blank as null.
     deskNote: z.string().trim().max(DESK_NOTE_MAX, `The desk note must be ${DESK_NOTE_MAX.toLocaleString("en-US")} characters or fewer`).nullable().optional(),
+    // "Link to the finished work" (any type), sent with `status: "DELIVERED"`
+    // or, on a request already DELIVERED, alone (the route checks the row).
+    deliveredUrl: httpsLinkField(),
     ...visualRequestDetails,
   })
   .refine((v) => v.status !== "DECLINED" || (v.declineReason ?? "").trim() !== "", {
@@ -683,6 +734,10 @@ export const updateVisualSchema = z
   .refine((v) => v.declineReason === undefined || v.status === "DECLINED", {
     path: ["declineReason"],
     message: "A decline reason can only be set when declining",
+  })
+  .refine((v) => v.deliveredUrl === undefined || v.status === undefined || v.status === "DELIVERED", {
+    path: ["deliveredUrl"],
+    message: "A finished-work link can only be set when delivering",
   });
 
 // ─── Comment ──────────────────────────────────────────────────────────────────
