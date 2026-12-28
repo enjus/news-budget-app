@@ -57,18 +57,6 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
 
     const { id } = await params;
 
-    const existing = await prisma.story.findUnique({
-      where: { id },
-      select: {
-        pitchedAt: true,
-        expiresAt: true,
-        status: true,
-        slug: true,
-        onlinePubDate: true,
-        onlinePubDateTBD: true,
-      },
-    });
-
     const body = await request.json();
     const result = updateStorySchema.safeParse(body);
 
@@ -79,10 +67,6 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    if (existing && breaksPubTimeRule(existing, result.data)) {
-      return pubTimeRequiredResponse(existing.slug);
-    }
-
     const { onlinePubDate, printPubDate, version: clientVersion, ...rest } = result.data;
 
     // Email the team only when *this* request asked to ("Save & notify").
@@ -91,85 +75,92 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     // status toggles, etc.
     const notifyRequested = rest.notifyTeam === true;
 
-    // A pitch (pitchedAt set) has no real slug/budgetLine yet — only
-    // send-to-budget rewrites those and clears pitchedAt/expiresAt. Letting a
-    // plain PATCH flip onBudget:true here would publish it straight to the
-    // real budget while it still looks like a pitch (see the publish route's
-    // identical guard).
-    if (existing?.pitchedAt && rest.onBudget === true) {
-      return NextResponse.json(
-        { error: "Pitches must be sent to budget, not published directly" },
-        { status: 400 }
-      );
-    }
-
-    // Build the update data, only including date fields if they were provided
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const data: any = { ...rest };
-
-    // If TBD is false but no date provided, revert to TBD
-    if (onlinePubDate !== undefined || rest.onlinePubDateTBD !== undefined) {
-      const onlineTBD = rest.onlinePubDateTBD || !onlinePubDate;
-      data.onlinePubDateTBD = onlineTBD;
-      data.onlinePubDate = onlineTBD ? null : new Date(onlinePubDate!);
-    }
-    if (printPubDate !== undefined || rest.printPubDateTBD !== undefined) {
-      const printTBD = rest.printPubDateTBD || !printPubDate;
-      data.printPubDateTBD = printTBD;
-      data.printPubDate = printTBD ? null : new Date(printPubDate!);
-    }
-
-    // Track when a story is shelved for the 90-day auto-deletion clock
-    if (rest.status === "SHELVED") {
-      const existing = await prisma.story.findUnique({ where: { id }, select: { status: true } });
-      if (existing && existing.status !== "SHELVED") {
-        data.shelvedAt = new Date();
-      }
-    } else if (rest.status !== undefined) {
-      // Moving out of SHELVED — reset the clock
-      data.shelvedAt = null;
-      // A pitch that expired, got auto-shelved, and is now being unarchived is
-      // still expired — without this it would just re-shelve on the next cron
-      // run. Give it a fresh 7-day clock. Server-side so it can't be bypassed
-      // by a client unaware of the pool. Only applies to an actual SHELVED→
-      // unshelved transition — a routine re-save of an already-unshelved
-      // status must not silently extend expiresAt. (issue #24 §7)
-      if (
-        existing?.status === "SHELVED" &&
-        existing?.pitchedAt && existing?.expiresAt && existing.expiresAt <= new Date()
-      ) {
-        data.expiresAt = addDays(new Date(), 7);
-      }
-    }
-
-    // Always increment version on every update
-    data.version = { increment: 1 };
-
-    // If client sent a version, use optimistic locking to detect conflicts
-    if (clientVersion !== undefined) {
-      const conflict = await checkVersionConflict(prisma.story, id, clientVersion, data, "story");
-      if (conflict) return conflict;
-      // Fetch the full updated record to return
-      const story = await prisma.story.findUnique({
+    // The rules below depend on the saved story, so the row stays locked from
+    // reading it to writing it: a concurrent PATCH can't slip in between (one
+    // setting Scheduled while another removes the date, say).
+    const rejected = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "Story" WHERE "id" = ${id} FOR UPDATE`;
+      const existing = await tx.story.findUnique({
         where: { id },
-        include: storyInclude,
+        select: {
+          pitchedAt: true,
+          expiresAt: true,
+          status: true,
+          slug: true,
+          onlinePubDate: true,
+          onlinePubDateTBD: true,
+        },
       });
+      if (!existing) return NextResponse.json({ error: "Story not found" }, { status: 404 });
 
-      if (story && notifyRequested) {
-        notifyStoryTeam(story).catch((error) =>
-          console.error("Story notification failed:", error)
+      if (breaksPubTimeRule(existing, result.data)) return pubTimeRequiredResponse(existing.slug);
+
+      // A pitch (pitchedAt set) has no real slug/budgetLine yet — only
+      // send-to-budget rewrites those and clears pitchedAt/expiresAt. Letting a
+      // plain PATCH flip onBudget:true here would publish it straight to the
+      // real budget while it still looks like a pitch (see the publish route's
+      // identical guard).
+      if (existing.pitchedAt && rest.onBudget === true) {
+        return NextResponse.json(
+          { error: "Pitches must be sent to budget, not published directly" },
+          { status: 400 }
         );
       }
 
-      return NextResponse.json(story);
-    }
+      // Build the update data, only including date fields if they were provided
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const data: any = { ...rest };
 
-    // No version provided (e.g. DnD reorder) — update without conflict check
-    const story = await prisma.story.update({
-      where: { id },
-      data,
-      include: storyInclude,
+      // If TBD is false but no date provided, revert to TBD
+      if (onlinePubDate !== undefined || rest.onlinePubDateTBD !== undefined) {
+        const onlineTBD = rest.onlinePubDateTBD || !onlinePubDate;
+        data.onlinePubDateTBD = onlineTBD;
+        data.onlinePubDate = onlineTBD ? null : new Date(onlinePubDate!);
+      }
+      if (printPubDate !== undefined || rest.printPubDateTBD !== undefined) {
+        const printTBD = rest.printPubDateTBD || !printPubDate;
+        data.printPubDateTBD = printTBD;
+        data.printPubDate = printTBD ? null : new Date(printPubDate!);
+      }
+
+      // Track when a story is shelved for the 90-day auto-deletion clock
+      if (rest.status === "SHELVED") {
+        if (existing.status !== "SHELVED") {
+          data.shelvedAt = new Date();
+        }
+      } else if (rest.status !== undefined) {
+        // Moving out of SHELVED — reset the clock
+        data.shelvedAt = null;
+        // A pitch that expired, got auto-shelved, and is now being unarchived is
+        // still expired — without this it would just re-shelve on the next cron
+        // run. Give it a fresh 7-day clock. Server-side so it can't be bypassed
+        // by a client unaware of the pool. Only applies to an actual SHELVED→
+        // unshelved transition — a routine re-save of an already-unshelved
+        // status must not silently extend expiresAt. (issue #24 §7)
+        if (
+          existing.status === "SHELVED" &&
+          existing.pitchedAt && existing.expiresAt && existing.expiresAt <= new Date()
+        ) {
+          data.expiresAt = addDays(new Date(), 7);
+        }
+      }
+
+      // Always increment version on every update
+      data.version = { increment: 1 };
+
+      // If client sent a version, use optimistic locking to detect conflicts
+      if (clientVersion !== undefined) {
+        return checkVersionConflict(tx.story, id, clientVersion, data, "story");
+      }
+
+      // No version provided (e.g. DnD reorder) — update without conflict check
+      await tx.story.update({ where: { id }, data, select: { id: true } });
+      return null;
     });
+    if (rejected) return rejected;
+
+    const story = await prisma.story.findUnique({ where: { id }, include: storyInclude });
+    if (!story) return NextResponse.json({ error: "Story not found" }, { status: 404 });
 
     if (notifyRequested) {
       notifyStoryTeam(story).catch((error) =>

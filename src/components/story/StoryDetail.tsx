@@ -28,13 +28,15 @@ import { StoryVideoSection } from "./StoryVideoSection"
 import { VIDEOS_ENABLED } from "@/lib/features"
 import { differenceInDays } from "date-fns"
 import { STORY_STATUS_LABELS, formatPubDate } from "@/lib/utils"
+import { useFormRemountKey } from "@/lib/hooks/useFormRemountKey"
 import type { StoryWithRelations } from "@/types/index"
 import { apiPath } from "@/lib/api-path"
 import { defaultRequestEditorId } from "@/lib/visual-requests"
 
 interface StoryDetailProps {
   story: StoryWithRelations
-  onUpdate: () => void
+  /** Refetches; resolves once the new copy is in. */
+  onUpdate: () => void | Promise<unknown>
   readOnly?: boolean
 }
 
@@ -63,6 +65,15 @@ function CommentJumpLink({ count }: { count: number }) {
 export function StoryDetail({ story, onUpdate, readOnly }: StoryDetailProps) {
   const router = useRouter()
   const formRef = useRef<StoryFormHandle>(null)
+  const { formKey, setUnsaved } = useFormRemountKey(story.updatedAt)
+
+  // Refetch, then let the form remount on the new copy even if it had unsaved
+  // changes: they were just saved, or lost out to someone else's.
+  async function reloadForm() {
+    await onUpdate()
+    setUnsaved(false)
+  }
+
   const [sendingToBudget, setSendingToBudget] = useState(false)
   const [deletingDraft, setDeletingDraft] = useState(false)
 
@@ -85,17 +96,19 @@ export function StoryDetail({ story, onUpdate, readOnly }: StoryDetailProps) {
       const res = await fetch(apiPath(`/api/stories/${story.id}/publish`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ version: story.version }),
+        body: JSON.stringify({ version: await formRef.current?.currentVersion() }),
       })
       if (!res.ok) {
         const json = await res.json().catch(() => ({}))
         if (res.status === 409 && json?.version !== undefined) {
           toast.error("This story was modified by another user. Reloading…")
-          onUpdate()
+          reloadForm()
           return
         }
         throw new Error(json?.error ?? "Failed to send to budget")
       }
+      // Unsaved edits stay in the form, so it needs the version this produced.
+      formRef.current?.adoptVersion((await res.json()).version)
       toast.success("Story sent to budget")
       onUpdate()
     } catch (err: unknown) {
@@ -110,19 +123,19 @@ export function StoryDetail({ story, onUpdate, readOnly }: StoryDetailProps) {
       const res = await fetch(apiPath(`/api/stories/${story.id}`), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status, version: story.version }),
+        body: JSON.stringify({ status, version: await formRef.current?.currentVersion() }),
       })
       if (!res.ok) {
         const json = await res.json().catch(() => ({}))
         if (res.status === 409 && json?.version !== undefined) {
           toast.error("This story was modified by another user. Reloading…")
-          onUpdate()
+          reloadForm()
           return
         }
         throw new Error(json?.error ?? `Request failed (${res.status})`)
       }
       toast.success("Status updated")
-      onUpdate()
+      reloadForm()
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Failed to update status")
     }
@@ -331,12 +344,13 @@ export function StoryDetail({ story, onUpdate, readOnly }: StoryDetailProps) {
         )
       })()}
 
-      {/* Form — always editable, remounts when story is saved */}
+      {/* Form — always editable, remounts on a newer copy (see useFormRemountKey) */}
       <StoryForm
         ref={formRef}
-        key={String(story.updatedAt)}
+        key={formKey}
         story={story}
-        onSuccess={() => onUpdate()}
+        onSuccess={reloadForm}
+        onUnsavedChange={setUnsaved}
       />
 
       <Separator />

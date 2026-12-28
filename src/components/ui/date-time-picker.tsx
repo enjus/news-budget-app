@@ -23,13 +23,15 @@ interface DateTimePickerProps {
   /** ISO string or null */
   value: string | null | undefined
   onChange: (iso: string | null) => void
+  /** The user opened the picker, so the value is theirs even if they left it as is. */
+  onOpened?: () => void
   className?: string
 }
 
 const HOURS = Array.from({ length: 12 }, (_, i) => i + 1) // 1–12
 const MINUTES = ["00", "15", "30", "45"]
 
-export function DateTimePicker({ value, onChange, className }: DateTimePickerProps) {
+export function DateTimePicker({ value, onChange, onOpened, className }: DateTimePickerProps) {
   const [open, setOpen] = useState(false)
 
   // Pub times are stored as newsroom-time-as-UTC. Convert UTC fields into a
@@ -91,7 +93,7 @@ export function DateTimePicker({ value, onChange, className }: DateTimePickerPro
     : "Pick a date & time"
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={(next) => { setOpen(next); if (next) onOpened?.() }}>
       <PopoverTrigger asChild>
         <Button
           variant="outline"

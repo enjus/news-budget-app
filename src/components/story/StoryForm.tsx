@@ -7,6 +7,7 @@ import { useForm, Controller, type FieldErrors } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { toast } from "sonner"
 import { useUnsavedChangesWarning } from "@/lib/hooks/useUnsavedChangesWarning"
+import { useVersionedAutoSave } from "@/lib/hooks/useVersionedAutoSave"
 import { VISUAL_REQUESTS_ENABLED } from "@/lib/features"
 import { X, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -56,12 +57,21 @@ interface StoryFormInitialValues {
 export interface StoryFormHandle {
   submitNormal: () => void
   submitNotify: () => void
+  /** The version to send with a request made outside the form; waits for auto-saves. */
+  currentVersion: () => Promise<number | undefined>
+  /** Take the version from such a request once it's accepted. */
+  adoptVersion: (version: unknown) => void
 }
+
+/** Edit mode saves these on their own (a held status aside). */
+const AUTO_SAVED_FIELDS = ["status", "isEnterprise", "aiContributed"]
 
 interface StoryFormProps {
   story?: StoryWithRelations
   initialValues?: StoryFormInitialValues
   onSuccess?: (id: string) => void
+  /** Edit mode: whether the form holds changes that haven't been saved. */
+  onUnsavedChange?: (unsaved: boolean) => void
 }
 
 function toLocalDateValue(date: Date | string | null | undefined): string {
@@ -72,7 +82,7 @@ function toLocalDateValue(date: Date | string | null | undefined): string {
 }
 
 export const StoryForm = forwardRef<StoryFormHandle, StoryFormProps>(
-function StoryForm({ story, initialValues, onSuccess }, ref) {
+function StoryForm({ story, initialValues, onSuccess, onUnsavedChange }, ref) {
   const isEdit = !!story
   const router = useRouter()
 
@@ -88,7 +98,7 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
     clearErrors,
     getValues,
     setValue,
-    formState: { errors, isSubmitting, isDirty },
+    formState: { errors, isSubmitting, isDirty, dirtyFields },
   } = useForm<CreateStoryInput>({
     // Edit mode must validate against updateStorySchema, not createStorySchema:
     // onBudget/sortOrder aren't real form fields, and createStorySchema's
@@ -184,15 +194,20 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
   const notifyRef = useRef(false)
   const draftRef = useRef(false)
 
-  // The version the server actually has. Starts from the story prop but,
-  // unlike it, gets bumped in place by the auto-save effect below — so a
-  // later "Save Changes" sends the version the row is really on instead of
-  // the stale one from initial load, which the server would otherwise reject
-  // as a conflict (issue: pitch edits before send-to-budget losing changes).
-  const versionRef = useRef(story?.version)
+  const { autoSave, currentVersion, adoptVersion } = useVersionedAutoSave(
+    story ? `/api/stories/${story.id}` : null,
+    story?.version
+  )
+  // A timed status picked while the saved story has no pub time: not saved yet.
+  const [statusHeld, setStatusHeld] = useState(false)
+  // The publish time the form guessed, until the user opens the picker.
+  const suggestedPubDate = useRef<string | null>(null)
+
+  const hasUnsavedChanges =
+    isEdit && (statusHeld || Object.keys(dirtyFields).some((f) => !AUTO_SAVED_FIELDS.includes(f)))
   useEffect(() => {
-    versionRef.current = story?.version
-  }, [story?.version])
+    onUnsavedChange?.(hasUnsavedChanges)
+  }, [hasUnsavedChanges, onUnsavedChange])
 
   // Auto-save status, isEnterprise, aiContributed on change (edit mode only).
   // Does NOT call onSuccess — avoids remounting the form and losing unsaved text edits.
@@ -206,31 +221,28 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
     }
     const prev = prevAutoSaveValues.current
     const statusChanged = watchedStatus !== prev.status
-    const message = statusChanged && !holdStatus
-      ? `Status → ${STORY_STATUS_LABELS[watchedStatus] ?? watchedStatus}`
-      : "Saved"
     prevAutoSaveValues.current = { status: watchedStatus, isEnterprise: watchedIsEnterprise, aiContributed: watchedAiContributed }
-    if (statusChanged && holdStatus) {
-      toast.info("Set a publish time, then save your changes to update the status.")
-      return
+    // Only what changed: the form can outlive a refetch, so its other values may
+    // be older than what's saved.
+    const changes: Record<string, unknown> = {}
+    if (statusChanged) {
+      setStatusHeld(holdStatus)
+      if (!holdStatus) changes.status = watchedStatus
+      else if (getValues("onlinePubDate") && !onlinePubDateTBD) toast.info("Save your changes to update the status.")
+      else toast.info("Set a publish time, then save your changes to update the status.")
     }
-    fetch(apiPath(`/api/stories/${story!.id}`), {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...(holdStatus ? {} : { status: watchedStatus }), isEnterprise: watchedIsEnterprise, aiContributed: watchedAiContributed }),
-    })
-      .then((res) => res.ok ? res.json() : res.json().then((j) => { throw new Error(j?.error) }))
-      .then((json) => {
-        if (typeof json?.version === "number") versionRef.current = json.version
-        toast.success(message, { duration: 2000 })
-      })
-      .catch((err) => toast.error(err instanceof Error ? err.message : "Auto-save failed"))
+    if (watchedIsEnterprise !== prev.isEnterprise) changes.isEnterprise = watchedIsEnterprise
+    if (watchedAiContributed !== prev.aiContributed) changes.aiContributed = watchedAiContributed
+    if (Object.keys(changes).length === 0) return
+    autoSave(changes, changes.status ? `Status → ${STORY_STATUS_LABELS[watchedStatus] ?? watchedStatus}` : "Saved")
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [watchedStatus, watchedIsEnterprise, watchedAiContributed])
 
   useImperativeHandle(ref, () => ({
     submitNormal: () => { notifyRef.current = false; draftRef.current = false; handleSubmit(onSubmit, onInvalid)() },
     submitNotify: () => { notifyRef.current = true; draftRef.current = false; handleSubmit(onSubmit, onInvalid)() },
+    currentVersion,
+    adoptVersion,
   }))
 
   // Toggle any indicator chip (Enterprise, AI Contributed, or an editorial tag).
@@ -238,7 +250,7 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
   // Tags live outside the form — edit mode auto-saves the diff immediately.
   function toggleIndicator(value: string) {
     if (value === "ENTERPRISE") {
-      setValue("isEnterprise", !watchedIsEnterprise, { shouldDirty: true })
+      handleEnterpriseChange(!watchedIsEnterprise)
       return
     }
     if (value === "AI_CONTRIBUTED") {
@@ -281,10 +293,23 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
   // pick. A date that's already there is never replaced.
   function handleOnlineTBDChange(tbd: boolean) {
     if (!tbd && !getValues("onlinePubDate") && !getValues("isEnterprise")) {
-      setValue("onlinePubDate", nextRoundHourStamp(), { shouldDirty: true })
+      suggestedPubDate.current = nextRoundHourStamp()
+      setValue("onlinePubDate", suggestedPubDate.current, { shouldDirty: true })
     }
     setValue("onlinePubDateTBD", tbd, { shouldDirty: true })
     clearErrors("onlinePubDate")
+  }
+
+  // Marked Enterprise after the guess was filled in: take the guess back, but
+  // never a date the user picked, or a guess they've opened the picker on.
+  function handleEnterpriseChange(isEnterprise: boolean) {
+    setValue("isEnterprise", isEnterprise, { shouldDirty: true })
+    if (!isEnterprise || !suggestedPubDate.current) return
+    if (getValues("onlinePubDate") === suggestedPubDate.current) {
+      setValue("onlinePubDate", null, { shouldDirty: true })
+      if (!getValues("onlinePubDateTBD")) toast.info("Removed the suggested publish time. Choose one for this Enterprise story.")
+    }
+    suggestedPubDate.current = null
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -310,14 +335,9 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
             : null,
       }
 
-      // Include version for optimistic locking on edits. Read from versionRef,
-      // not story.version directly — the auto-save effect above can bump the
-      // server's real version behind this form's back (it deliberately skips
-      // onSuccess so it doesn't remount and drop unsaved edits), so story.version
-      // can be stale by the time the user hits Save.
-      if (isEdit && versionRef.current !== undefined) {
-        payload.version = versionRef.current
-      }
+      // Include version for optimistic locking on edits. Not story.version: the
+      // auto-save moves the server's version without refreshing the prop.
+      if (isEdit) payload.version = await currentVersion()
 
       const url = apiPath(isEdit ? `/api/stories/${story!.id}` : "/api/stories")
       const method = isEdit ? "PATCH" : "POST"
@@ -339,6 +359,7 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
       }
 
       const saved = await res.json()
+      if (isEdit) adoptVersion(saved.version)
 
       // Post pending assignments, tags, and visuals after story creation. The
       // story itself already exists at this point, so a failure here doesn't
@@ -574,6 +595,9 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
               </Select>
             )}
           />
+          {statusHeld && (
+            <p className="text-xs text-muted-foreground">Not saved yet. Goes out with Save Changes.</p>
+          )}
           {errors.status && (
             <p className="text-xs text-destructive">{errors.status.message}</p>
           )}
@@ -623,6 +647,7 @@ function StoryForm({ story, initialValues, onSuccess }, ref) {
                 <DateTimePicker
                   value={field.value ?? null}
                   onChange={field.onChange}
+                  onOpened={() => { suggestedPubDate.current = null }}
                 />
               )}
             />

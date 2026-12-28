@@ -61,14 +61,6 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const existing = await prisma.video.findUnique({
-      where: { id },
-      select: { status: true, slug: true, onlinePubDate: true, onlinePubDateTBD: true },
-    });
-    if (existing && breaksPubTimeRule(existing, result.data)) {
-      return pubTimeRequiredResponse(existing.slug);
-    }
-
     const { onlinePubDate, storyId, version: clientVersion, ...rest } = result.data;
 
     if (storyId) {
@@ -78,45 +70,55 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       }
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const data: any = { ...rest };
+    // Locked from read to write, as in PATCH /api/stories/[id].
+    const rejected = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "Video" WHERE "id" = ${id} FOR UPDATE`;
+      const existing = await tx.video.findUnique({
+        where: { id },
+        select: { status: true, slug: true, onlinePubDate: true, onlinePubDateTBD: true },
+      });
+      if (!existing) return NextResponse.json({ error: "Video not found" }, { status: 404 });
 
-    // If TBD is false but no date provided, revert to TBD
-    if (onlinePubDate !== undefined || rest.onlinePubDateTBD !== undefined) {
-      const onlineTBD = rest.onlinePubDateTBD || !onlinePubDate;
-      data.onlinePubDateTBD = onlineTBD;
-      data.onlinePubDate = onlineTBD ? null : new Date(onlinePubDate!);
-    }
-    if ("storyId" in result.data) {
-      data.storyId = storyId ?? null;
-    }
+      if (breaksPubTimeRule(existing, result.data)) return pubTimeRequiredResponse(existing.slug);
 
-    // Track when a video is shelved for the 90-day auto-deletion clock
-    if (rest.status === "SHELVED") {
-      if (existing && existing.status !== "SHELVED") {
-        data.shelvedAt = new Date();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const data: any = { ...rest };
+
+      // If TBD is false but no date provided, revert to TBD
+      if (onlinePubDate !== undefined || rest.onlinePubDateTBD !== undefined) {
+        const onlineTBD = rest.onlinePubDateTBD || !onlinePubDate;
+        data.onlinePubDateTBD = onlineTBD;
+        data.onlinePubDate = onlineTBD ? null : new Date(onlinePubDate!);
       }
-    } else if (rest.status !== undefined) {
-      data.shelvedAt = null;
-    }
+      if ("storyId" in result.data) {
+        data.storyId = storyId ?? null;
+      }
 
-    // Always increment version on every update
-    data.version = { increment: 1 };
+      // Track when a video is shelved for the 90-day auto-deletion clock
+      if (rest.status === "SHELVED") {
+        if (existing.status !== "SHELVED") {
+          data.shelvedAt = new Date();
+        }
+      } else if (rest.status !== undefined) {
+        data.shelvedAt = null;
+      }
 
-    // If client sent a version, use optimistic locking to detect conflicts
-    if (clientVersion !== undefined) {
-      const conflict = await checkVersionConflict(prisma.video, id, clientVersion, data, "video");
-      if (conflict) return conflict;
-      const video = await prisma.video.findUnique({ where: { id }, include: videoInclude });
-      return NextResponse.json(video);
-    }
+      // Always increment version on every update
+      data.version = { increment: 1 };
 
-    // No version provided (e.g. DnD reorder) — update without conflict check
-    const video = await prisma.video.update({
-      where: { id },
-      data,
-      include: videoInclude,
+      // If client sent a version, use optimistic locking to detect conflicts
+      if (clientVersion !== undefined) {
+        return checkVersionConflict(tx.video, id, clientVersion, data, "video");
+      }
+
+      // No version provided (e.g. DnD reorder) — update without conflict check
+      await tx.video.update({ where: { id }, data, select: { id: true } });
+      return null;
     });
+    if (rejected) return rejected;
+
+    const video = await prisma.video.findUnique({ where: { id }, include: videoInclude });
+    if (!video) return NextResponse.json({ error: "Video not found" }, { status: 404 });
 
     return NextResponse.json(video);
   } catch (error: unknown) {
