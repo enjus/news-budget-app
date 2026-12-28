@@ -26,6 +26,7 @@ import {
   visualRequestEmail,
   type DeletedStoryNotice,
   type VisualRequestEmailInput,
+  videoEditRows,
 } from "@/lib/visual-notifications"
 
 describe("parseEmailList", () => {
@@ -1091,5 +1092,180 @@ describe("visual-request subject prefix", () => {
       )
     }
     for (const subject of subjects) expect(subject, subject).toMatch(/^Visuals Request\b/)
+  })
+})
+
+// ─── Video edit requests (docs/video-edit-requests.md §3, §4) ──────────────────
+
+describe("Video edit emails", () => {
+  const story = { id: "s1", slug: "FLOOD", budgetLine: "Willamette floods Sellwood" }
+  // A Video edit the requester didn't shoot, with no description (decision 2).
+  const video = {
+    type: "VIDEO",
+    description: null,
+    videoHeadline: "Flooding on the Willamette",
+    videoDescription: "Viewer video of high water.\nShot Tuesday <evening>.",
+    videoShotByRequester: false,
+    videoCredit: "Courtesy of Jane & Co.",
+    videoSourceUrl: "https://www.facebook.com/watch/?v=123",
+    videoPermission: true,
+    videoWithStory: true,
+    videoEvergreen: false,
+    footageUrl: "https://example.sharepoint.com/sites/x/FOOTAGE",
+  }
+  const request: VisualRequestEmailInput = {
+    id: "v9", priority: "NORMAL", eventDateTime: null, location: null, deadline: null, notes: null,
+    links: [], dataUrl: null, story, requestedBy: { name: "Ann Smith" }, ...video,
+  }
+  const assign: AssignNoticeInput = {
+    ...request, assignee: { id: "beth", name: "Beth Nakamura" }, actor: { personId: "desk", name: "Sam Okafor" },
+  }
+  const notice: RequesterNoticeInput = {
+    id: "v9", status: "DELIVERED", declineReason: null, story, person: { name: "Beth Nakamura" }, actorName: "Sam Okafor",
+    requestedBy: { name: "Ann Smith" }, ...video,
+  }
+  const VIDEO_LABELS = ["Suggested headline", "Suggested description", "Shot by", "Permission", "Video link", "Publish with story", "Evergreen", "Footage folder"]
+
+  describe("videoEditRows", () => {
+    const labels = (v: Parameters<typeof videoEditRows>[0]) => videoEditRows(v).map((r) => r.label)
+
+    it("lists the No branch in the request page's order", () => {
+      expect(labels(video)).toEqual(VIDEO_LABELS)
+      const rows = Object.fromEntries(videoEditRows(video).map((r) => [r.label, r]))
+      expect(rows["Shot by"].text).toBe("Not the requester. Credit: Courtesy of Jane & Co.")
+      expect(rows["Permission"].text).toBe("Written permission confirmed")
+      expect(rows["Publish with story"].text).toBe("Yes")
+      expect(rows["Evergreen"].text).toBe("No")
+    })
+
+    it("says the requester shot it on a Yes, with no credit, permission or online link", () => {
+      const yes = { ...video, videoShotByRequester: true }
+      expect(labels(yes)).toEqual(["Suggested headline", "Suggested description", "Shot by", "Publish with story", "Evergreen", "Footage folder"])
+      expect(videoEditRows(yes).find((r) => r.label === "Shot by")!.text).toBe("The requester")
+    })
+
+    it("escapes text, keeps line breaks, and links only https", () => {
+      const rows = Object.fromEntries(videoEditRows(video).map((r) => [r.label, r]))
+      expect(rows["Suggested description"].html).toBe("Viewer video of high water.<br>Shot Tuesday &lt;evening&gt;.")
+      expect(rows["Shot by"].html).toContain("Jane &amp; Co.")
+      expect(rows["Footage folder"].html).toBe(
+        '<a href="https://example.sharepoint.com/sites/x/FOOTAGE">https://example.sharepoint.com/sites/x/FOOTAGE</a>',
+      )
+      const bad = videoEditRows({ ...video, footageUrl: "javascript:alert(1)" }).find((r) => r.label === "Footage folder")!
+      expect(bad.html).not.toContain("<a ")
+    })
+
+    it("is empty for other types and for a VIDEO request filed before the fields existed", () => {
+      expect(videoEditRows({ ...video, type: "PHOTO" })).toEqual([])
+      expect(videoEditRows({ type: "VIDEO" })).toEqual([])
+    })
+  })
+
+  it("labels Video edit in every subject and keeps the prefix", () => {
+    expect(visualRequestEmail(request).subject).toBe("Visuals Request (Video edit): FLOOD")
+    expect(assigneeNoticeEmail(assign).subject).toBe("Visuals Request assigned to you (Video edit): FLOOD")
+    expect(requesterNoticeEmail(notice)!.subject).toBe("Visuals Request delivered (Video edit): FLOOD")
+    expect(visualRequestEmail(request).text).toContain("requested a video edit for a story")
+  })
+
+  it("names a standalone Video edit with no description by its suggested headline", () => {
+    expect(visualRequestEmail({ ...request, story: null }).subject).toBe("Visuals Request (Video edit): Flooding on the Willamette")
+    expect(requesterNoticeEmail({ ...notice, story: null })!.subject).toBe("Visuals Request delivered (Video edit): Flooding on the Willamette")
+    for (const subject of [
+      assigneeNoticeEmail({ ...assign, story: null }).subject,
+      requesterAssignedEmail({ ...assign, story: null }).subject,
+      deskAssignedEmail({ ...assign, story: null }).subject,
+      previousAssigneeEmail({ ...assign, story: null }).subject,
+    ]) {
+      expect(subject).toMatch(/^Visuals Request .*\(Video edit\): Flooding on the Willamette$/)
+    }
+    // The description still wins when there is one.
+    expect(visualRequestEmail({ ...request, story: null, description: "60-second cut" }).subject).toBe("Visuals Request (Video edit): 60-second cut")
+  })
+
+  it("leaves out What's needed when there's no description, since the headline has its own row", () => {
+    const emails = {
+      desk: visualRequestEmail(request),
+      assignee: assigneeNoticeEmail(assign),
+      notifyList: deskAssignedEmail(assign),
+      requesterAssigned: requesterAssignedEmail(assign),
+      editorAssigned: requesterAssignedEmail(assign, "editor"),
+      requesterDelivered: requesterNoticeEmail(notice)!,
+      editorDelivered: requesterNoticeEmail(notice, "editor")!,
+    }
+    for (const [name, email] of Object.entries(emails)) {
+      expect(email.text, name).not.toContain("What's needed:")
+      expect(email.text, name).not.toContain("You asked for:")
+      expect(email.text, name).toContain("Suggested headline: Flooding on the Willamette")
+      // Once, not twice.
+      expect(email.text.split("Flooding on the Willamette").length - 1, name).toBe(1)
+    }
+  })
+
+  it("still shows What's needed when a Video edit has a description", () => {
+    const described = { ...request, description: "60-second cut" }
+    expect(visualRequestEmail(described).text).toContain("What's needed: 60-second cut")
+    expect(requesterNoticeEmail({ ...notice, description: "60-second cut" })!.text).toContain("You asked for: 60-second cut")
+  })
+
+  it("keeps the headline as What's needed in the reassigned email, which has no headline row", () => {
+    expect(previousAssigneeEmail(assign).text).toContain("What's needed: Flooding on the Willamette")
+    expect(previousAssigneeEmail({ ...assign, description: "60-second cut" }).text).toContain("What's needed: 60-second cut")
+  })
+
+  it("shows the video rows in the desk, assignee, Notify on assignment, requester and editor emails", () => {
+    const bodies = {
+      desk: visualRequestEmail(request),
+      assignee: assigneeNoticeEmail(assign),
+      notifyList: deskAssignedEmail(assign),
+      requesterAssigned: requesterAssignedEmail(assign),
+      editorAssigned: requesterAssignedEmail(assign, "editor"),
+      requesterDelivered: requesterNoticeEmail(notice)!,
+      editorDelivered: requesterNoticeEmail(notice, "editor")!,
+      requesterDeclined: requesterNoticeEmail({ ...notice, status: "DECLINED", declineReason: "No editor free" })!,
+    }
+    for (const [name, email] of Object.entries(bodies)) {
+      for (const label of VIDEO_LABELS) {
+        expect(email.text, `${name}: ${label}`).toContain(`${label}:`)
+        expect(email.html, `${name}: ${label}`).toContain(`<strong>${label}:</strong>`)
+      }
+    }
+  })
+
+  it("leaves the video rows out of the previous assignee's email and out of other types", () => {
+    const prev = previousAssigneeEmail(assign)
+    for (const label of VIDEO_LABELS) expect(prev.text).not.toContain(`${label}:`)
+    const photo = visualRequestEmail({ ...request, type: "PHOTO", description: "Portrait" })
+    for (const label of VIDEO_LABELS) expect(photo.text).not.toContain(`${label}:`)
+  })
+
+  describe("finished-work link in the delivered email", () => {
+    it("shows it as Published video on a Video edit, linked", () => {
+      const email = requesterNoticeEmail({ ...notice, deliveredUrl: "https://www.youtube.com/watch?v=abc" })!
+      expect(email.text).toContain("Published video: https://www.youtube.com/watch?v=abc")
+      expect(email.html).toContain('<strong>Published video:</strong> <a href="https://www.youtube.com/watch?v=abc">')
+      const editor = requesterNoticeEmail({ ...notice, deliveredUrl: "https://www.youtube.com/watch?v=abc" }, "editor")!
+      expect(editor.text).toContain("Published video: https://www.youtube.com/watch?v=abc")
+    })
+
+    it("shows it as Finished work on other types", () => {
+      const email = requesterNoticeEmail({
+        id: "v1", type: "GRAPHIC", status: "DELIVERED", description: "Flood map", declineReason: null, story,
+        person: { name: "Beth" }, actorName: "Sam", deliveredUrl: "https://example.com/graphic",
+      })!
+      expect(email.text).toContain("Finished work: https://example.com/graphic")
+    })
+
+    it("is left out when blank, and never in a declined email", () => {
+      expect(requesterNoticeEmail(notice)!.text).not.toContain("Published video")
+      expect(requesterNoticeEmail({ ...notice, deliveredUrl: null })!.text).not.toContain("Published video")
+      const declined = requesterNoticeEmail({ ...notice, status: "DECLINED", declineReason: "No", deliveredUrl: "https://x.com/a" })!
+      expect(declined.text).not.toContain("Published video")
+    })
+
+    it("doesn't link a stored value that fails the https check", () => {
+      const email = requesterNoticeEmail({ ...notice, deliveredUrl: "javascript:alert(1)" })!
+      expect(email.html).not.toContain('href="javascript')
+    })
   })
 })

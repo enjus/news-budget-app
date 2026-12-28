@@ -371,6 +371,20 @@ model Visual {
   // or edited later by the desk or the assignee (Ryan, Dec 2). Separate from
   // the requester's `notes`, which it never overwrites. Max 1,000 characters.
   deskNote      String?
+  // Video edit requests (type VIDEO; docs/video-edit-requests.md §2). Null on
+  // every other type, and on VIDEO requests filed before Dec 22. Rules are in
+  // videoEditProblems() / videoEditColumns() in src/lib/visual-requests.ts.
+  videoHeadline        String?  // suggested headline (YouTube title), max 100
+  videoDescription     String?  // suggested description, max 5,000
+  videoShotByRequester Boolean? // "Did you shoot the video?"
+  videoCredit          String?  // not shot by the requester: who to credit
+  videoSourceUrl       String?  // not shot by the requester: where it is online (https)
+  videoPermission      Boolean? // not shot by the requester: written permission confirmed
+  videoWithStory       Boolean? // publish with the story
+  videoEvergreen       Boolean?
+  footageUrl           String?  // OneDrive/SharePoint footage folder (https)
+  // "Link to the finished work", any type, set when marking delivered (https).
+  deliveredUrl         String?
   // archive + icalSequence are unused until later slices; here so they need no second db push.
   archived      Boolean   @default(false)
   archivedAt    DateTime?

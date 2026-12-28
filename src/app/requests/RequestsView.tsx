@@ -23,7 +23,7 @@ import {
   type StatusChip,
 } from "@/lib/visual-request-list"
 import { REQUEST_STATUSES, VISUAL_STATUS_LABELS } from "@/lib/visual-statuses"
-import { VISUAL_TYPE_LABELS } from "@/lib/visual-types"
+import { REQUEST_TYPE_LABELS } from "@/lib/visual-types"
 
 const STATUS_CHIPS: { chip: StatusChip; label: string }[] = [
   { chip: "open", label: "Open" },
@@ -96,7 +96,7 @@ export function RequestsView() {
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Type and people">
           {VISUAL_TYPES.map((t) => (
             <Chip key={t} active={filters.types.includes(t)} onClick={() => setFilters(toggleTypeFilter(filters, t))}>
-              {VISUAL_TYPE_LABELS[t]}
+              {REQUEST_TYPE_LABELS[t]}
             </Chip>
           ))}
           <span className="mx-1 h-4 w-px bg-border" aria-hidden />

@@ -185,6 +185,8 @@ chmod +x /opt/newsbudget/deploy.sh
 
 To deploy: `ssh user@your-server '/opt/newsbudget/deploy.sh'`
 
+If `npm run build` fails, fix the cause, then run `rm -rf .next` before building again. Next.js 16.5 keeps a build cache in `.next`, and it can repeat an old error (such as "Cannot find module") after the cause is fixed.
+
 ## 8. Environment Variable Management
 
 Unlike Vercel, there's no managed env var system. Options:

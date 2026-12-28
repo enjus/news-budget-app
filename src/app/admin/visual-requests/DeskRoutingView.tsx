@@ -15,7 +15,7 @@ import {
   type DeskType,
   type RoutingKey,
 } from "@/lib/visual-desk-routing"
-import { VISUAL_TYPE_LABELS } from "@/lib/visual-types"
+import { REQUEST_TYPE_LABELS } from "@/lib/visual-types"
 
 /** What every list on this page has: what's saved, by whom, and who it sends to now. */
 interface SavedList {
@@ -168,7 +168,7 @@ function RoutingCard(props: RoutingCardProps) {
 }
 
 function DeskCard({ entry, onSaved }: { entry: DeskRoutingEntry; onSaved: () => void }) {
-  const label = VISUAL_TYPE_LABELS[entry.type]
+  const label = REQUEST_TYPE_LABELS[entry.type]
   const fallback =
     entry.type === "MAP"
       ? "Graphic's list"
