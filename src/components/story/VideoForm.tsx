@@ -199,6 +199,14 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
   const notifyRef = useRef(false)
   const draftRef = useRef(false)
 
+  // The version the server actually has: the auto-save below bumps it without
+  // refreshing the video prop, so sending video.version would be rejected as a
+  // conflict and lose the edits. See the matching note in StoryForm.
+  const versionRef = useRef(video?.version)
+  useEffect(() => {
+    versionRef.current = video?.version
+  }, [video?.version])
+
   useImperativeHandle(ref, () => ({
     submitNormal: () => { notifyRef.current = false; draftRef.current = false; handleSubmit(onSubmit, onInvalid)() },
     submitNotify: () => { notifyRef.current = true; draftRef.current = false; handleSubmit(onSubmit, onInvalid)() },
@@ -229,7 +237,11 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...(holdStatus ? {} : { status: watchedStatus }), isEnterprise: watchedIsEnterprise }),
     })
-      .then((res) => res.ok ? toast.success(message, { duration: 2000 }) : res.json().then((j) => { throw new Error(j?.error) }))
+      .then((res) => res.ok ? res.json() : res.json().then((j) => { throw new Error(j?.error) }))
+      .then((json) => {
+        if (typeof json?.version === "number") versionRef.current = json.version
+        toast.success(message, { duration: 2000 })
+      })
       .catch((err) => toast.error(err instanceof Error ? err.message : "Auto-save failed"))
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [watchedStatus, watchedIsEnterprise])
@@ -276,9 +288,9 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
         otherUrl: data.otherUrl?.trim() || null,
       }
 
-      // Include version for optimistic locking on edits
-      if (isEdit && video?.version !== undefined) {
-        payload.version = video.version
+      // Include version for optimistic locking on edits (from versionRef, above)
+      if (isEdit && versionRef.current !== undefined) {
+        payload.version = versionRef.current
       }
 
       const url = apiPath(isEdit ? `/api/videos/${video!.id}` : "/api/videos")
