@@ -505,3 +505,227 @@ export function parseRange(
 export function footageEtag(fileId: string, size: number): string {
   return `"${fileId}-${size}"`
 }
+
+// ─── Upload UI (stage 7) ──────────────────────────────────────────────────────
+
+/** A file row as the request page and the email senders read it. */
+export interface FootageFileState {
+  status: string
+  size: number | bigint
+  deletedAt: Date | string | null
+}
+
+/** What the emails say about a request's footage. */
+export interface FootageSummary {
+  /** Finished files not deleted. */
+  files: number
+  /** Their total size. */
+  bytes: number
+  /** Footage is on its way: queued on the filing form, or an upload not yet finished. */
+  uploading: boolean
+}
+
+/**
+ * The emails' footage line (docs/video-edit-requests.md §3), from the
+ * request's file rows. `filesQueued` is the filing body's flag: at filing no
+ * upload has started yet, so the desk email would otherwise say nothing.
+ * Null when there's nothing to say (no files, none coming, or all deleted).
+ */
+export function footageSummary(files: readonly FootageFileState[], filesQueued = false): FootageSummary | null {
+  const live = files.filter((f) => !f.deletedAt)
+  const done = live.filter((f) => f.status === "COMPLETE")
+  const uploading = filesQueued || live.some((f) => f.status === "UPLOADING")
+  if (done.length === 0 && !uploading) return null
+  return { files: done.length, bytes: done.reduce((sum, f) => sum + Number(f.size), 0), uploading }
+}
+
+/** "Uploaded footage: 3 files, 12.4 GB", or "Footage: being uploaded to the request page". Null for nothing. */
+export function footageLine(summary: FootageSummary | null | undefined): { label: string; text: string } | null {
+  if (!summary) return null
+  if (summary.files > 0) {
+    return {
+      label: "Uploaded footage",
+      text: `${summary.files} ${summary.files === 1 ? "file" : "files"}, ${formatBytes(summary.bytes)}`,
+    }
+  }
+  return summary.uploading ? { label: "Footage", text: "being uploaded to the request page" } : null
+}
+
+/** A file the person picked, before it's uploaded. */
+export interface PickedFile {
+  name: string
+  size: number
+}
+
+export type PickedFileCheck = { ok: true } | { ok: false; error: string }
+
+/**
+ * Checks picked files against the limits before any upload starts, so a
+ * 6 GB file is refused at once instead of after a round trip. Files are
+ * counted in order, each accepted one using up room for the next. `existing`
+ * is the request's files not deleted (none on the filing form). The server
+ * checks again, plus free space, which only it knows.
+ */
+export function checkPickedFiles(
+  picked: readonly PickedFile[],
+  existing: { count: number; bytes: number },
+  limits: Pick<UploadLimits, "maxFileBytes" | "maxRequestBytes" | "maxFiles">,
+): PickedFileCheck[] {
+  let count = existing.count
+  let bytes = existing.bytes
+  return picked.map((file) => {
+    const allowed = uploadAllowed({
+      size: file.size,
+      requestBytes: bytes,
+      fileCount: count,
+      freeBytes: Number.POSITIVE_INFINITY,
+      reservedBytes: 0,
+      limits: { ...limits, minFreeBytes: 0 },
+    })
+    if (!allowed.ok) return { ok: false, error: allowed.error }
+    count += 1
+    bytes += file.size
+    return { ok: true }
+  })
+}
+
+/**
+ * The key tus-js-client stores an upload's URL under in localStorage, so
+ * re-adding the same file resumes it. Includes the request: the same clip
+ * added to a second request must start a new upload there, not continue the
+ * first request's.
+ */
+export function uploadFingerprint(visualId: string, file: { name: string; size: number; type?: string; lastModified?: number }): string {
+  return ["footage", visualId, file.name, file.type ?? "", file.size, file.lastModified ?? 0].join("-")
+}
+
+/** The tus route's message when the request has closed, which a retry can't fix. */
+export const UPLOAD_FINISHED_MESSAGE = "This request is finished, so footage can't be added"
+
+/**
+ * Whether tus-js-client should retry after a failed request. Status 0 is a
+ * dropped connection (or App Proxy redirecting an expired sign-in, which the
+ * browser reports the same way): retried, even while the browser thinks it's
+ * offline, since the retry delays outlast a short drop. Server errors and rate
+ * limits are retried; 503 (uploads off) and 507 (drive full) aren't, nor any
+ * other 4xx. A 409 on a PATCH is an offset mismatch, which tus fixes by asking
+ * for the offset again, unless it's the route's "request is finished".
+ */
+export function shouldRetryUpload(r: { status: number; method: string; body: string }): boolean {
+  const { status } = r
+  if (status === 0) return true
+  if (status === 409) return r.method.toUpperCase() === "PATCH" && !r.body.startsWith(UPLOAD_FINISHED_MESSAGE)
+  if (status === 423 || status === 429) return true
+  if (status === 503 || status === 507) return false
+  return status >= 500
+}
+
+/** Waits between retries, in ms: quick at first, then up to a minute, about five minutes in all. */
+export const UPLOAD_RETRY_DELAYS = [0, 1_000, 3_000, 5_000, 10_000, 20_000, 30_000, 60_000, 60_000, 60_000, 60_000]
+
+/**
+ * What to tell the person when an upload stops for good. The tus route
+ * answers in plain sentences, so a 4xx/5xx body is shown as is.
+ */
+export function uploadErrorMessage(r: { status: number; body: string } | null): string {
+  if (!r || r.status === 0) {
+    return "The upload stopped: the connection dropped, or your sign-in expired. Reload the page, then add the same file to pick up where it left off."
+  }
+  if (r.status === 401) return "You've been signed out. Reload the page and sign in, then add the same file to resume."
+  const body = r.body.trim()
+  if (body && body.length <= 300 && !body.startsWith("<")) return body
+  return `The upload failed (error ${r.status}). Add the same file to try again.`
+}
+
+/** Smooths an upload's speed: the new sample's weight grows with its length, so a burst of quick events doesn't jump it about. */
+export function nextSpeed(previous: number | null, bytes: number, ms: number): number | null {
+  if (ms <= 0 || bytes < 0) return previous
+  const sample = (bytes * 1000) / ms
+  if (previous === null) return sample
+  const weight = Math.min(1, ms / 5_000)
+  return previous + (sample - previous) * weight
+}
+
+/** "12.4 MB/s". */
+export function formatSpeed(bytesPerSecond: number | null): string | null {
+  if (bytesPerSecond === null || !Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return null
+  return `${formatBytes(bytesPerSecond)}/s`
+}
+
+/** "about 3 min left", "less than a minute left", "about 1 hr 20 min left". Null when there's no speed yet. */
+export function formatTimeLeft(bytesLeft: number, bytesPerSecond: number | null): string | null {
+  if (bytesPerSecond === null || !Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return null
+  const seconds = bytesLeft / bytesPerSecond
+  if (seconds < 60) return "less than a minute left"
+  const minutes = Math.round(seconds / 60)
+  if (minutes < 60) return `about ${minutes} min left`
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  return `about ${hours} hr${rest ? ` ${rest} min` : ""} left`
+}
+
+/** How long an unfinished upload must sit still before the page calls it stopped rather than still going in another tab. */
+export const UPLOAD_IDLE_MS = 2 * 60_000
+
+/**
+ * The viewer's own unfinished uploads that aren't running in this tab and
+ * haven't moved for UPLOAD_IDLE_MS: the ones "Add the same files here to
+ * resume" is about. Someone else's can't be resumed by the viewer (only the
+ * uploader may continue an upload), so they never count.
+ */
+export function stalledOwnUploads<
+  F extends { id: string; status: string; deletedAt: string | Date | null; uploadedById: string | null; createdAt: string | Date; lastProgressAt: string | Date | null },
+>(files: readonly F[], viewerPersonId: string | null, activeFileIds: ReadonlySet<string>, now: Date): F[] {
+  if (viewerPersonId === null) return []
+  return files.filter((f) => {
+    if (f.status !== "UPLOADING" || f.deletedAt || f.uploadedById !== viewerPersonId) return false
+    if (activeFileIds.has(f.id)) return false
+    const last = new Date(f.lastProgressAt ?? f.createdAt).getTime()
+    return now.getTime() - last >= UPLOAD_IDLE_MS
+  })
+}
+
+// ─── Retention on the page and in the warning (stage 8) ──────────────────────
+
+/** "Feb 21, 2027": a footage date (a genuine instant) as the newsroom's calendar date. */
+export function footageDateLabel(date: Date | string): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Los_Angeles",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(typeof date === "string" ? new Date(date) : date)
+}
+
+/** Whole days from now until `date`, rounded up; 0 once it has passed. */
+export function daysUntil(date: Date, now: Date): number {
+  return Math.max(0, Math.ceil((date.getTime() - now.getTime()) / DAY_MS))
+}
+
+/** What the request page says about keeping its footage. */
+export type FootageRetentionNotice =
+  | { kind: "none" }
+  /** Open request: "kept for 60 days after this request is delivered, declined or canceled". */
+  | { kind: "policy" }
+  /** Closed, with a date: "will be deleted on Feb 21, 2027". */
+  | { kind: "scheduled"; date: string }
+  /** Purged: "was deleted on Feb 21, 2027". */
+  | { kind: "deleted"; date: string }
+
+/**
+ * The retention line in the Footage section (docs/video-edit-requests.md §8).
+ * `hasFiles` is whether the request has files not deleted; an open request
+ * with none says nothing (the upload hint covers it).
+ */
+export function footageRetentionNotice(r: {
+  status: string
+  footageDeleteAfter: Date | string | null
+  footageDeletedAt: Date | string | null
+  hasFiles: boolean
+}): FootageRetentionNotice {
+  if (r.footageDeletedAt) return { kind: "deleted", date: footageDateLabel(r.footageDeletedAt) }
+  if (isTerminalStatus(r.status)) {
+    return r.footageDeleteAfter ? { kind: "scheduled", date: footageDateLabel(r.footageDeleteAfter) } : { kind: "none" }
+  }
+  return r.hasFiles ? { kind: "policy" } : { kind: "none" }
+}

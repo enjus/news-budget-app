@@ -6,6 +6,7 @@
 import { sendEmail } from "@/lib/email"
 import { prisma } from "@/lib/prisma"
 import { VIDEO_EDIT_SELECT } from "@/lib/visual-requests"
+import { footageSummary } from "@/lib/visual-uploads"
 import {
   REQUESTER_NOTICE_STATUSES,
   outcomeNoticeRecipients,
@@ -38,6 +39,8 @@ export async function notifyRequesterOfOutcome(
       declineReason: true,
       deliveredUrl: true,
       ...VIDEO_EDIT_SELECT,
+      // For the uploads line (docs/video-edit-requests.md §3).
+      files: { where: { deletedAt: null }, select: { status: true, size: true, deletedAt: true } },
       links: true,
       dataUrl: true,
       requestedBy: { select: personSelect },
@@ -49,7 +52,7 @@ export async function notifyRequesterOfOutcome(
   if (!visual || !REQUESTER_NOTICE_STATUSES.includes(visual.status)) return
 
   const to = outcomeNoticeRecipients(visual, actor.personId)
-  const input = { ...visual, actorName: actor.name }
+  const input = { ...visual, footage: footageSummary(visual.files), actorName: actor.name }
 
   const sends: Array<[string, EmailContent | null]> = []
   if (to.requester) sends.push([to.requester, requesterNoticeEmail(input)])

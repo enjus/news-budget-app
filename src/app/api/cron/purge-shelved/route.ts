@@ -3,6 +3,8 @@ import { prisma } from "@/lib/prisma"
 import { deleteStoriesWithVisuals } from "@/lib/story-delete"
 import { isAuthorizedCronRequest } from "@/lib/cron-auth"
 import { PURGE_ACTOR, notifyVisualAssigneesOfStoryDelete, type DeletedStoryNotice } from "@/lib/visual-notifications"
+import { runFootageRetention, type FootageRetentionResult } from "@/lib/footage-retention-server"
+import { uploadSettings } from "@/lib/visual-uploads-server"
 
 export const dynamic = "force-dynamic"
 
@@ -17,7 +19,8 @@ export const dynamic = "force-dynamic"
  *  is actively working it, so it shouldn't vanish into Shelved mid-workflow;
  *  send-to-budget clears pitchedAt/expiresAt when the claim is finally sent,
  *  so a claimed pitch never lingers here past that.
- *  (issue #24 §7) */
+ *  (issue #24 §7). Then, while footage uploads are on, the footage
+ *  retention steps (docs/video-edit-requests.md §8). */
 export async function GET(request: NextRequest) {
   // Fails closed when CRON_SECRET is unset/empty (see isAuthorizedCronRequest).
   if (!isAuthorizedCronRequest(request.headers.get("authorization"), process.env.CRON_SECRET)) {
@@ -63,10 +66,26 @@ export async function GET(request: NextRequest) {
   // notifyVisualAssigneesOfStoryDelete never throws.
   const notified = await notifyVisualAssigneesOfStoryDelete(notices, PURGE_ACTOR)
 
+  // Footage retention (docs/video-edit-requests.md §8): warn, purge, stale
+  // uploads, orphan folders. Skipped entirely while uploads are off (`footage:
+  // null`), so a missing volume is never "cleaned". Runs even when the story
+  // purge failed: footage dates don't depend on it. Its own failures are
+  // reported in `footage`, never a 500, since each step retries next night.
+  let footage: FootageRetentionResult | { error: string } | null = null
+  const uploads = await uploadSettings()
+  if (uploads.enabled && uploads.dir) {
+    try {
+      footage = await runFootageRetention(uploads.dir, now)
+    } catch (error) {
+      console.error("purge-shelved footage retention failed:", error)
+      footage = { error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
   if (failure) {
     console.error("purge-shelved failed:", failure)
     return NextResponse.json(
-      { error: "Purge failed", shelvedExpiredPitches: shelvedExpiredPitches.count, notified },
+      { error: "Purge failed", shelvedExpiredPitches: shelvedExpiredPitches.count, notified, footage },
       { status: 500 }
     )
   }
@@ -76,5 +95,6 @@ export async function GET(request: NextRequest) {
     purged,
     notified,
     cutoffDate: cutoff.toISOString(),
+    footage,
   })
 }

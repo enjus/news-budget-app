@@ -6,6 +6,8 @@ import { updateVisualSchema } from "@/lib/validations";
 import { canCreateContent } from "@/lib/utils";
 import { notifyRequesterOfOutcome } from "@/lib/visual-requester-notify-server";
 import { notifyVisualAssignment } from "@/lib/visual-assign-notify-server";
+import { uploadProgress, uploadSettings } from "@/lib/visual-uploads-server";
+import { footageDeleteAfter, footageDeleteAfterOnClose } from "@/lib/visual-uploads";
 import { checkReadLimit, checkWriteLimit, requireJSON, prismaErrorCode } from "@/lib/api-helpers";
 import {
   canActOnVisual,
@@ -96,6 +98,22 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
         personId: true,
         requestedById: true,
         editorId: true,
+        footageDeleteAfter: true,
+        footageDeletedAt: true,
+        files: {
+          orderBy: { createdAt: "asc" },
+          select: {
+            id: true,
+            filename: true,
+            size: true,
+            status: true,
+            uploadedById: true,
+            uploadedBy: { select: { id: true, name: true } },
+            createdAt: true,
+            completedAt: true,
+            deletedAt: true,
+          },
+        },
         createdAt: true,
         updatedAt: true,
         person: { select: { id: true, name: true, isActive: true } },
@@ -109,7 +127,23 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
     if (!visual) {
       return NextResponse.json({ error: "Visual not found" }, { status: 404 });
     }
-    return NextResponse.json(visual);
+    // Sizes are BigInt (files pass 2 GB), which JSON can't carry: Number() is
+    // exact far past 20 GB. An unfinished upload also reports how far it got.
+    const { dir } = visual.files.some((f) => f.status === "UPLOADING" && !f.deletedAt)
+      ? await uploadSettings()
+      : { dir: null };
+    const files = await Promise.all(
+      visual.files.map(async (f) => {
+        const progress = dir && f.status === "UPLOADING" && !f.deletedAt ? await uploadProgress(dir, visual.id, f.id) : null;
+        return {
+          ...f,
+          size: Number(f.size),
+          receivedBytes: f.status === "COMPLETE" ? Number(f.size) : (progress?.bytes ?? 0),
+          lastProgressAt: progress?.at ?? null,
+        };
+      })
+    );
+    return NextResponse.json({ ...visual, files });
   } catch (error) {
     console.error("GET /api/visuals/[id] error:", error);
     return NextResponse.json({ error: "Failed to fetch visual" }, { status: 500 });
@@ -372,6 +406,12 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     if (releasing) data.personId = null;
     if (transitioning) data.status = nextStatus;
     if (nextStatus === "DECLINED") data.declineReason = input.declineReason!.trim();
+    // Closing a request with footage starts its 60 days (§8), in the same guarded write.
+    const closing = transitioning && !isTerminalStatus(existing.status) && isTerminalStatus(nextStatus!);
+    if (closing) {
+      const deleteAfter = footageDeleteAfterOnClose(existing.status, nextStatus!, existing._count.files > 0, new Date());
+      if (deleteAfter) data.footageDeleteAfter = deleteAfter;
+    }
 
     // Nothing to write (e.g. the story it's already on, or storyId: null on a
     // request with no story): return the row as is. An empty updateMany matches
@@ -389,6 +429,15 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     });
     if (updated.count === 0) {
       return NextResponse.json({ error: "This visual was changed by someone else. Please reload." }, { status: 409 });
+    }
+    // An upload created between the read above and the write (it takes the row
+    // lock and checks the status, so it can only have started before the close)
+    // would otherwise leave footage with no delete date. Set one if so.
+    if (closing && !data.footageDeleteAfter) {
+      await prisma.visual.updateMany({
+        where: { id, footageDeleteAfter: null, files: { some: { deletedAt: null } } },
+        data: { footageDeleteAfter: footageDeleteAfter(new Date()) },
+      });
     }
 
     // Decline and delivery tell the requester (slice 3, decision 2), after the

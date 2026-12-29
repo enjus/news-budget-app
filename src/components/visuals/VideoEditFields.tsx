@@ -119,6 +119,8 @@ interface VideoEditFieldsProps {
   onChange: (patch: Partial<VideoEditFormState>) => void
   /** Problems to show inline, by field (from videoEditProblems), once the person has tried to submit. */
   errors: Map<VideoEditField, string>
+  /** "Upload footage", on the filing form while uploads are on: shown after the folder link. */
+  footageUpload?: React.ReactNode
 }
 
 /**
@@ -126,7 +128,7 @@ interface VideoEditFieldsProps {
  * shown only when Type is Video edit. "Did you shoot the video?" No reveals
  * the credit, the online link and the written-permission checkbox.
  */
-export function VideoEditFields({ value, onChange, errors }: VideoEditFieldsProps) {
+export function VideoEditFields({ value, onChange, errors, footageUpload }: VideoEditFieldsProps) {
   const folderHref = linkHref(FOOTAGE_TO_EDIT_URL)
   const footageError = errors.get("footageUrl") ?? errors.get("footage")
 
@@ -288,6 +290,8 @@ export function VideoEditFields({ value, onChange, errors }: VideoEditFieldsProp
         </p>
         <FieldError id="vr-footage-url-error" message={footageError} />
       </div>
+
+      {footageUpload}
     </fieldset>
   )
 }

@@ -241,6 +241,10 @@ export type VisualButton =
   | "deliveredLink" // Add / Edit finished link, on a DELIVERED request
   | "attach"   // Attach to story, or Change story (move or unattach) when it has one
   | "delete"
+  // In the Footage section, not the action row (docs/video-edit-requests.md §5–§6):
+  | "upload"       // the uploader; the page also needs uploads switched on
+  | "downloadAll"  // Download all, and the per-file links (each file still checked by footageFileActions)
+  | "extendFootage" // Keep 30 more days, on a closed request whose footage has a delete date
 
 /**
  * Which buttons to show this actor on a request: each is canActOnVisual() and,
@@ -265,7 +269,37 @@ export function availableVisualActions(actor: VisualActor, visual: VisualPermiss
   if (can("deliveredLink")) buttons.push("deliveredLink")
   if (can("attach")) buttons.push("attach")
   if (can("delete")) buttons.push("delete")
+  // Footage lives only on Video edit requests (decision 3; a type change away is refused while files exist).
+  if (visual.type === "VIDEO") {
+    if (can("upload")) buttons.push("upload")
+    if (can("downloadFootage")) buttons.push("downloadAll")
+    if (can("extendFootage")) buttons.push("extendFootage")
+  }
   return buttons
+}
+
+/** What the viewer can do with one footage file on a request's page. */
+export interface FootageFileActions {
+  download: boolean
+  delete: boolean
+}
+
+/**
+ * The per-file links in the Footage section: Download for a finished file the
+ * viewer may download, Delete for a finished file they may delete. An
+ * unfinished upload has neither here: its uploader cancels it from the
+ * upload's own row, and the nightly cron clears abandoned ones.
+ */
+export function footageFileActions(
+  actor: VisualActor,
+  visual: VisualPermissionTarget,
+  file: FootageFileTarget,
+): FootageFileActions {
+  const finished = file.status === "COMPLETE" && !file.deletedAt
+  return {
+    download: finished && canActOnVisual(actor, visual, "downloadFootage", file),
+    delete: finished && canActOnVisual(actor, visual, "deleteFile", file),
+  }
 }
 
 // ─── Assignment ───────────────────────────────────────────────────────────────

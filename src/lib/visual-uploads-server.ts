@@ -131,6 +131,21 @@ export async function reservedBytes(dir: string): Promise<number> {
   return total
 }
 
+/**
+ * How far an unfinished upload has got: bytes on disk and when the last one
+ * arrived, for the request page's "2.1 of 4 GB" and its stalled-upload notice.
+ * Null when nothing is on disk yet.
+ */
+export async function uploadProgress(dir: string, visualId: string, fileId: string): Promise<{ bytes: number; at: Date } | null> {
+  if (!isCuid(visualId) || !isCuid(fileId)) return null
+  try {
+    const s = await fs.stat(footageFilePath(dir, visualId, fileId))
+    return { bytes: s.size, at: s.mtime }
+  } catch {
+    return null
+  }
+}
+
 /** Removes one file and the tus store's `.json` sidecar beside it. Missing files are fine. */
 export async function removeFootageFile(dir: string, visualId: string, fileId: string): Promise<void> {
   const path = footageFilePath(dir, visualId, fileId)

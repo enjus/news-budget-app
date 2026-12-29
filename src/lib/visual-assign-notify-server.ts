@@ -7,6 +7,7 @@
 import { sendEmail } from "@/lib/email"
 import { prisma } from "@/lib/prisma"
 import { VIDEO_EDIT_SELECT } from "@/lib/visual-requests"
+import { footageSummary } from "@/lib/visual-uploads"
 import { loadDeskRouting } from "@/lib/visual-desk-routing-server"
 import {
   assigneeNoticeEmail,
@@ -57,6 +58,8 @@ export async function notifyVisualAssignment(
         dataUrl: true,
         deskNote: true,
         ...VIDEO_EDIT_SELECT,
+        // For the uploads line (docs/video-edit-requests.md §3).
+        files: { where: { deletedAt: null }, select: { status: true, size: true, deletedAt: true } },
         personId: true,
         person: { select: personSelect },
         requestedBy: { select: personSelect },
@@ -80,7 +83,7 @@ export async function notifyVisualAssignment(
     actor.personId,
     { list: assignmentListRecipients(routing), actorEmails: [actor.email, actorPerson?.email] },
   )
-  const input = { ...visual, assignee: visual.person, actor }
+  const input = { ...visual, footage: footageSummary(visual.files), assignee: visual.person, actor }
 
   const sends: Array<[string[], EmailContent]> = []
   if (to.assignee) sends.push([[to.assignee], assigneeNoticeEmail(input)])

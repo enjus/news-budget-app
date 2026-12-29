@@ -10,6 +10,8 @@ import {
   requesterNoticeEmail,
   outcomeNoticeRecipients,
   deskAssignedEmail,
+  footageWarningEmail,
+  footageWarningRecipients,
   assignmentListRecipients,
   ASSIGNMENT_ROUTING_KEY,
   isRoutingKey,
@@ -1159,6 +1161,40 @@ describe("Video edit emails", () => {
       expect(videoEditRows({ ...video, type: "PHOTO" })).toEqual([])
       expect(videoEditRows({ type: "VIDEO" })).toEqual([])
     })
+
+    it("ends with the uploads line: uploaded files, or footage on its way", () => {
+      const uploaded = videoEditRows({ ...video, footage: { files: 3, bytes: 12.4 * 1024 ** 3, uploading: false } })
+      expect(uploaded.map((r) => r.label)).toEqual([...VIDEO_LABELS, "Uploaded footage"])
+      expect(uploaded.at(-1)!.text).toBe("3 files, 12.4 GB")
+      const coming = videoEditRows({ ...video, footage: { files: 0, bytes: 0, uploading: true } })
+      expect(coming.at(-1)).toEqual({ label: "Footage", text: "being uploaded to the request page", html: "being uploaded to the request page" })
+      expect(labels({ ...video, footage: null })).toEqual(VIDEO_LABELS)
+      expect(videoEditRows({ ...video, type: "PHOTO", footage: { files: 1, bytes: 1, uploading: false } })).toEqual([])
+    })
+  })
+
+  it("puts the uploads line in the desk, assignee, Notify on assignment, requester and editor emails, not the reassigned one", () => {
+    const footage = { files: 2, bytes: 5 * 1024 ** 3, uploading: true }
+    const line = "Uploaded footage: 2 files, 5 GB"
+    const a = { ...assign, footage }
+    for (const email of [
+      visualRequestEmail({ ...request, footage }),
+      assigneeNoticeEmail(a),
+      deskAssignedEmail(a),
+      requesterAssignedEmail(a),
+      requesterAssignedEmail(a, "editor"),
+      requesterNoticeEmail({ ...notice, footage })!,
+      requesterNoticeEmail({ ...notice, footage }, "editor")!,
+    ]) {
+      expect(email.text, email.subject).toContain(line)
+      expect(email.html, email.subject).toContain("<strong>Uploaded footage:</strong> 2 files, 5 GB")
+    }
+    expect(previousAssigneeEmail(a).text).not.toContain("footage")
+  })
+
+  it("tells the desk at filing that footage is being uploaded", () => {
+    const email = visualRequestEmail({ ...request, footageUrl: null, footage: { files: 0, bytes: 0, uploading: true } })
+    expect(email.text).toContain("Footage: being uploaded to the request page")
   })
 
   it("labels Video edit in every subject and keeps the prefix", () => {
@@ -1267,5 +1303,69 @@ describe("Video edit emails", () => {
       const email = requesterNoticeEmail({ ...notice, deliveredUrl: "javascript:alert(1)" })!
       expect(email.html).not.toContain('href="javascript')
     })
+  })
+})
+
+// ─── Footage deletion warning (docs/video-edit-requests.md §8) ─────────────────
+
+describe("footage warning email", () => {
+  const now = new Date("2027-02-14T20:00:00.000Z")
+  const warning = {
+    id: "v9",
+    type: "VIDEO",
+    description: null,
+    videoHeadline: "Flooding <on> the Willamette",
+    story: { id: "s1", slug: "FLOOD", budgetLine: "Willamette floods Sellwood" },
+    footageDeleteAfter: new Date("2027-02-21T20:00:00.000Z"),
+    files: 12,
+    bytes: 48.2 * 1024 ** 3,
+  }
+
+  it("names the days left, the type and the slug in a Visuals Request subject", () => {
+    expect(footageWarningEmail(warning, now).subject).toBe("Visuals Request footage deleted in 7 days (Video edit): FLOOD")
+    const late = new Date("2027-02-20T21:00:00.000Z")
+    expect(footageWarningEmail(warning, late).subject).toBe("Visuals Request footage deleted in 1 day (Video edit): FLOOD")
+    expect(footageWarningEmail(warning, new Date("2027-02-22T00:00:00.000Z")).subject).toMatch(/^Visuals Request footage deleted today/)
+  })
+
+  it("uses the headline for a standalone request, escaped in HTML", () => {
+    const email = footageWarningEmail({ ...warning, story: null }, now)
+    expect(email.subject).toBe("Visuals Request footage deleted in 7 days (Video edit): Flooding <on> the Willamette")
+    expect(email.html).toContain("Flooding &lt;on&gt; the Willamette")
+    expect(email.html).not.toContain("<on>")
+  })
+
+  it("gives the date, the file count and size, and links to the Keep button without extending", () => {
+    const { text, html } = footageWarningEmail(warning, now)
+    expect(text).toContain("will be deleted from the News Budget on Feb 21, 2027")
+    expect(text).toContain("Footage: 12 files, 48.2 GB")
+    expect(text).toContain("Keep 30 more days")
+    expect(text).toContain("/requests/v9?keep=1")
+    expect(html).toContain('/requests/v9?keep=1"')
+    expect(footageWarningEmail({ ...warning, files: 1, bytes: 1024 ** 3 }, now).text).toContain("Footage: 1 file, 1 GB")
+  })
+
+  it("goes to the assignee, or the Video desk list when the assignee can't be emailed", () => {
+    const staff = { email: "beth@x.com", isActive: true, isStaff: true }
+    const desk = ["teresa@x.com"]
+    expect(footageWarningRecipients(staff, desk)).toEqual({ to: ["beth@x.com"], via: "assignee" })
+    expect(footageWarningRecipients(null, desk)).toEqual({ to: ["teresa@x.com"], via: "desk" })
+    expect(footageWarningRecipients({ ...staff, isActive: false }, desk)).toEqual({ to: ["teresa@x.com"], via: "desk" })
+    expect(footageWarningRecipients({ ...staff, isStaff: false }, desk).via).toBe("desk")
+    expect(footageWarningRecipients(null, [])).toEqual({ to: [], via: null })
+  })
+})
+
+describe("story-delete notice for a request kept for its footage", () => {
+  it("tells an ASSIGNED assignee the request was kept, with a link, when it had footage", () => {
+    const person = { name: "Maya", email: "maya@x.com", isActive: true, isStaff: true }
+    const story = { id: "s1", slug: "FLOOD", budgetLine: "Floods" }
+    const [kept] = storyDeletedNotices([{ id: "v1", type: "VIDEO", status: "ASSIGNED", person, story, kept: true }])
+    expect(kept.lines[0].text).toBe(
+      "Video edit (assigned): the request was kept, with its uploaded footage, and is now unplaced. Attach it to another story from its request page:",
+    )
+    expect(kept.lines[0].href).toMatch(/\/requests\/v1$/)
+    const [gone] = storyDeletedNotices([{ id: "v1", type: "VIDEO", status: "ASSIGNED", person, story }])
+    expect(gone.lines[0]).toEqual({ text: "Video edit (assigned): this assignment was removed with the story." })
   })
 })

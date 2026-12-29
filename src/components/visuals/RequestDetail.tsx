@@ -45,6 +45,8 @@ import { VisualLinkList } from "./VisualLinkList"
 import { visualTypeLabel } from "@/lib/visual-types"
 import type { VisualRequestDetail } from "@/types/index"
 import { AttachStoryDialog } from "./AttachStoryDialog"
+import { FootageSection } from "./FootageSection"
+import { useUploadConfig } from "@/lib/hooks/useUploadConfig"
 import { UrgentBadge, VisualStatusBadge } from "./VisualStatusBadge"
 
 const TEXTAREA_CLASS =
@@ -174,6 +176,8 @@ export function RequestDetail({ request, onUpdate }: RequestDetailProps) {
 
   const actor = session?.user ? { role: session.user.appRole, personId: session.user.personId ?? null } : null
   const buttons = new Set<VisualButton>(actor ? availableVisualActions(actor, request) : [])
+  // Only Video edit requests have footage; other types skip the config request.
+  const { config: uploadConfig } = useUploadConfig(request.type === "VIDEO")
 
   const typeLabel = visualTypeLabel(request.type, request.status)
   // A Video edit may have no description; its suggested headline stands in.
@@ -267,8 +271,10 @@ export function RequestDetail({ request, onUpdate }: RequestDetailProps) {
     if (ok) setDeliverMode(null)
   }
 
-  // The assign block is its own section; the rest are buttons in one row.
-  const hasActions = [...buttons].some((b) => b !== "assign")
+  // The assign block and the Footage section have their own places; the rest are buttons in one row.
+  const hasActions = [...buttons].some(
+    (b) => b !== "assign" && b !== "upload" && b !== "downloadAll" && b !== "extendFootage",
+  )
 
   return (
     <div className="space-y-6">
@@ -290,6 +296,8 @@ export function RequestDetail({ request, onUpdate }: RequestDetailProps) {
       </header>
 
       <VideoEditBlock request={request} />
+
+      <FootageSection request={request} actor={actor} buttons={buttons} config={uploadConfig} onUpdate={onUpdate} />
 
       <section className="rounded-lg border px-4 py-3">
         {request.story ? (
@@ -423,7 +431,12 @@ export function RequestDetail({ request, onUpdate }: RequestDetailProps) {
 
       {editing && (
         <VisualRequestForm
-          editing={{ id: request.id, initial: request }}
+          editing={{
+            id: request.id,
+            initial: request,
+            // Files count as footage, so a request with uploads needs no folder link.
+            fileCount: request.files.filter((f) => !f.deletedAt).length,
+          }}
           onSubmitted={() => {
             setEditing(false)
             onUpdate()
