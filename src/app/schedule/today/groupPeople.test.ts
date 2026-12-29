@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest"
-import { groupPeople, isObservedHoliday } from "./groupPeople"
+import { groupPeople, isObservedHoliday, isWeekend } from "./groupPeople"
 import type { DaySchedulePerson } from "@/lib/hooks/useDaySchedule"
 
 function person(id: string, resolved: DaySchedulePerson["resolved"]): DaySchedulePerson {
@@ -16,52 +16,48 @@ describe("groupPeople", () => {
       person("working", { split: false, status: "working", source: "pattern" }),
     ]
 
-    const grouped = groupPeople(people, false)
+    const grouped = groupPeople(people, { weekend: false, shiftPersonIds: new Set() })
     expect(grouped.out.map((p) => p.id)).toEqual(["out"])
     expect(grouped.halfDay.map((p) => p.id)).toEqual(["half"])
     expect(grouped.unavailable.map((p) => p.id)).toEqual(["unavail"])
     expect(grouped.regularlyOff.map((p) => p.id)).toEqual(["off-regular"])
-    expect(grouped.workingOnHoliday).toEqual([])
+    expect(grouped.working).toEqual([])
     // "working" (normal pattern) never appears anywhere
     const allListed = [...grouped.out, ...grouped.halfDay, ...grouped.unavailable, ...grouped.regularlyOff]
     expect(allListed.some((p) => p.id === "working")).toBe(false)
   })
 
-  it("on a holiday, only lists shifts and explicit WORKING/UNAVAILABLE overrides — never off/regular or off/holiday", () => {
+  it("on a weekend, lists who's working without a shift and leaves out regular days off", () => {
     const people = [
+      person("tue-sat", { split: false, status: "working", source: "pattern" }),
       person("override-worker", { split: false, status: "working", source: "availability" }),
       person("shift-worker", {
         split: false,
         status: "working",
         source: "shift",
         shiftRoles: ["EDITOR"],
-        baseline: { status: "off", reason: "holiday", markerId: "h1", markerLabel: "Thanksgiving" },
+        baseline: { status: "off", reason: "regular" },
       }),
-      person("off-site", { split: false, status: "unavailable", source: { date: "2026-11-26", segment: "FULL_DAY", status: "UNAVAILABLE" } }),
-      person("normal-holiday-off", { split: false, status: "off", reason: "holiday", markerId: "h1", markerLabel: "Thanksgiving" }),
-      person("standing-day-off", { split: false, status: "off", reason: "regular" }),
+      // An explicit WORKING entry beats the shift in resolveDay(), so only the id says they're on shift.
+      person("shift-and-override", { split: false, status: "working", source: "availability" }),
+      person("regular-off", { split: false, status: "off", reason: "regular" }),
+      person("out", { split: false, status: "off", reason: "availability", source: { date: "2027-01-09", segment: "FULL_DAY", status: "OUT" } }),
     ]
 
-    const grouped = groupPeople(people, true)
-    expect(grouped.workingOnHoliday.map((p) => p.id).sort()).toEqual(["off-site", "override-worker", "shift-worker"])
-    expect(grouped.out).toEqual([])
+    const grouped = groupPeople(people, {
+      weekend: true,
+      shiftPersonIds: new Set(["shift-worker", "shift-and-override"]),
+    })
+    expect(grouped.working.map((p) => p.id)).toEqual(["tue-sat", "override-worker"])
     expect(grouped.regularlyOff).toEqual([])
+    expect(grouped.out.map((p) => p.id)).toEqual(["out"])
   })
+})
 
-  it("on a holiday, still lists a split day where only one half is an explicit WORKING/UNAVAILABLE override", () => {
-    const morningOnly = person("morning-only", {
-      split: true,
-      am: { status: "working", source: "availability" },
-      pm: { status: "off", reason: "holiday", markerId: "h1", markerLabel: "Thanksgiving" },
-    })
-    const bothHalvesOff = person("both-off", {
-      split: true,
-      am: { status: "off", reason: "holiday", markerId: "h1", markerLabel: "Thanksgiving" },
-      pm: { status: "off", reason: "availability", source: { date: "2026-11-26", segment: "AFTERNOON", status: "OUT" } },
-    })
-
-    const grouped = groupPeople([morningOnly, bothHalvesOff], true)
-    expect(grouped.workingOnHoliday.map((p) => p.id)).toEqual(["morning-only"])
+describe("isWeekend", () => {
+  it("is true only for Saturday and Sunday", () => {
+    // Fri 1/8 .. Mon 1/11
+    expect(["2027-01-08", "2027-01-09", "2027-01-10", "2027-01-11"].map(isWeekend)).toEqual([false, true, true, false])
   })
 })
 
