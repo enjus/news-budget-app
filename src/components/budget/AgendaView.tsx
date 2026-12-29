@@ -14,7 +14,7 @@ import { DndProvider } from "@/components/dnd/DndProvider"
 import { SortableCard } from "@/components/dnd/SortableCard"
 import { StoryCard } from "@/components/budget/StoryCard"
 import { VideoCard } from "@/components/budget/VideoCard"
-import { TIME_BUCKETS, dateToBucket, bucketToUtcStamp, compareAgendaOrder, pubTimeKey, todayString, cn } from "@/lib/utils"
+import { TIME_BUCKETS, dateToBucket, bucketToUtcStamp, compareAgendaOrder, pubTimeKey, todayString, cn, statusNeedsPubTime, PUB_TIME_REQUIRED_MESSAGE } from "@/lib/utils"
 import { personIdsQueryParts, excludeReporterIdsQueryParts } from "@/lib/budget-query"
 import type { StoryListItem, VideoWithRelations } from "@/types/index"
 import type { AgendaDay, AgendaResponse } from "@/app/api/budget/agenda/route"
@@ -271,6 +271,11 @@ export function AgendaView({
         // a plausible default time (Morning) rather than midnight, matching
         // how the explicit-bucket branch above assigns a bucket's default time.
         newPubDate = bucketToUtcStamp(targetDate, "MORNING")
+      }
+
+      if (newTBD && sourceBucket !== "TBD" && statusNeedsPubTime(sourceItem.status)) {
+        toast.error(`${PUB_TIME_REQUIRED_MESSAGE}, so ${sourceItem.slug} can't move to TBD.`)
+        return
       }
 
       const sameDay = targetDate === sourceDate

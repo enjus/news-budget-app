@@ -195,6 +195,24 @@ export function pacificDateString(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+const PACIFIC_YMDH = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Los_Angeles",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  hourCycle: "h23",
+});
+
+/** The next round hour in the newsroom, as a pub-time stamp ("newsroom time
+ *  encoded as UTC"): 2:20 PM Pacific -> "...T15:00:00.000Z". Late at night it
+ *  rolls over to midnight tomorrow. Prefills the date when TBD is unchecked. */
+export function nextRoundHourStamp(now = new Date()): string {
+  const parts = PACIFIC_YMDH.formatToParts(new Date(now.getTime() + 60 * 60 * 1000));
+  const get = (type: string) => parts.find((p) => p.type === type)!.value;
+  return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:00:00.000Z`;
+}
+
 /** Minimal shape needed to classify/format a "content item" by its online pub
  *  date — satisfied by PersonContentItem (see /api/people/[id]/content) and
  *  anything shaped like it (draft stories/videos, StoryListItem, etc). Date is
@@ -439,6 +457,31 @@ export const STORY_STATUS_LABELS: Record<string, string> = {
   PUBLISHED_FINAL: "Published (Final)",
   SHELVED: "Shelved",
 };
+
+/** Statuses that by definition have an online publish time, so it can't be TBD. */
+const PUB_TIME_STATUSES = ["SCHEDULED", "PUBLISHED_ITERATING", "PUBLISHED_FINAL"];
+
+export const PUB_TIME_REQUIRED_MESSAGE = "Scheduled and published items need a publish time";
+
+export function statusNeedsPubTime(status: unknown): boolean {
+  return typeof status === "string" && PUB_TIME_STATUSES.includes(status);
+}
+
+/** Whether an update would leave a Scheduled/Updating/Published item with no
+ *  online publish time, judged against the saved item so a status-only or
+ *  date-only PATCH is caught too. An older item that's already in that state
+ *  can still take unrelated edits; only a new status or a removed date counts. */
+export function breaksPubTimeRule(
+  saved: { status: string; onlinePubDate: Date | string | null; onlinePubDateTBD: boolean },
+  patch: { status?: string; onlinePubDate?: string | null; onlinePubDateTBD?: boolean }
+): boolean {
+  const hadTime = !saved.onlinePubDateTBD && !!saved.onlinePubDate;
+  const touchesDate = patch.onlinePubDate !== undefined || patch.onlinePubDateTBD !== undefined;
+  // Same reading as the PATCH routes: no date in a date update means TBD.
+  const hasTime = touchesDate ? !patch.onlinePubDateTBD && !!patch.onlinePubDate : hadTime;
+  if (hasTime || !statusNeedsPubTime(patch.status ?? saved.status)) return false;
+  return hadTime || (patch.status !== undefined && patch.status !== saved.status);
+}
 
 export const PERSON_ROLE_LABELS: Record<string, string> = {
   REPORTER: "Reporter",

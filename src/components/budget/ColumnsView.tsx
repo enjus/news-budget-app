@@ -17,7 +17,7 @@ import { DndProvider } from "@/components/dnd/DndProvider"
 import { SortableCard } from "@/components/dnd/SortableCard"
 import { StoryCard } from "@/components/budget/StoryCard"
 import { VideoCard } from "@/components/budget/VideoCard"
-import { TIME_BUCKETS, bucketToUtcStamp, compareAgendaOrder, pubTimeKey, cn } from "@/lib/utils"
+import { TIME_BUCKETS, bucketToUtcStamp, compareAgendaOrder, pubTimeKey, cn, statusNeedsPubTime, PUB_TIME_REQUIRED_MESSAGE } from "@/lib/utils"
 import { personIdsQueryParts, excludeReporterIdsQueryParts } from "@/lib/budget-query"
 import type { DailyBudgetSlot } from "@/types/index"
 import { apiPath } from "@/lib/api-path"
@@ -264,11 +264,12 @@ export function ColumnsView({
             action: {
               label: "Undo",
               onClick: async () => {
-                await fetch(endpoint, {
+                const undoRes = await fetch(endpoint, {
                   method: "PATCH",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify(undoPayload),
                 })
+                if (!undoRes.ok) toast.error("Couldn't undo the move.")
                 await mutate()
               },
             },
@@ -296,6 +297,14 @@ export function ColumnsView({
       if (!targetSlotData) return
 
       const sameBucket = resolvedTargetSlot === sourceSlot
+
+      if (resolvedTargetSlot === "TBD" && !sameBucket) {
+        const dragged = (isStory ? sourceItem.stories : sourceItem.videos).find((x) => x.id === itemId)
+        if (dragged && statusNeedsPubTime(dragged.status)) {
+          toast.error(`${PUB_TIME_REQUIRED_MESSAGE}, so ${dragged.slug} can't move to TBD.`)
+          return
+        }
+      }
 
       // Columns are chronological, so manual order only matters among items
       // that tie on exact pub time (a bucket drop stamps every item with the

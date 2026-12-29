@@ -25,18 +25,29 @@ import { CommentSection } from "./CommentSection"
 import { DeleteDraftDialog } from "./DeleteDraftDialog"
 import { differenceInDays } from "date-fns"
 import { STORY_STATUS_LABELS, formatPubDate } from "@/lib/utils"
+import { useFormRemountKey } from "@/lib/hooks/useFormRemountKey"
 import type { VideoWithComments } from "@/types/index"
 import { apiPath } from "@/lib/api-path"
 
 interface VideoDetailProps {
   video: VideoWithComments
-  onUpdate: () => void
+  /** Refetches; resolves once the new copy is in. */
+  onUpdate: () => void | Promise<unknown>
   readOnly?: boolean
 }
 
 export function VideoDetail({ video, onUpdate, readOnly }: VideoDetailProps) {
   const router = useRouter()
   const formRef = useRef<VideoFormHandle>(null)
+  const { formKey, setUnsaved } = useFormRemountKey(video.updatedAt)
+
+  // Refetch, then let the form remount on the new copy even if it had unsaved
+  // changes: they were just saved, or lost out to someone else's.
+  async function reloadForm() {
+    await onUpdate()
+    setUnsaved(false)
+  }
+
   const [sendingToBudget, setSendingToBudget] = useState(false)
   const [deletingDraft, setDeletingDraft] = useState(false)
 
@@ -59,17 +70,19 @@ export function VideoDetail({ video, onUpdate, readOnly }: VideoDetailProps) {
       const res = await fetch(apiPath(`/api/videos/${video.id}/publish`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ version: video.version }),
+        body: JSON.stringify({ version: await formRef.current?.currentVersion() }),
       })
       if (!res.ok) {
         const json = await res.json().catch(() => ({}))
         if (res.status === 409 && json?.version !== undefined) {
           toast.error("This video was modified by another user. Reloading…")
-          onUpdate()
+          reloadForm()
           return
         }
         throw new Error(json?.error ?? "Failed to send to budget")
       }
+      // Unsaved edits stay in the form, so it needs the version this produced.
+      formRef.current?.adoptVersion((await res.json()).version)
       toast.success("Video sent to budget")
       onUpdate()
     } catch (err: unknown) {
@@ -84,19 +97,19 @@ export function VideoDetail({ video, onUpdate, readOnly }: VideoDetailProps) {
       const res = await fetch(apiPath(`/api/videos/${video.id}`), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status, version: video.version }),
+        body: JSON.stringify({ status, version: await formRef.current?.currentVersion() }),
       })
       if (!res.ok) {
         const json = await res.json().catch(() => ({}))
         if (res.status === 409 && json?.version !== undefined) {
           toast.error("This video was modified by another user. Reloading…")
-          onUpdate()
+          reloadForm()
           return
         }
         throw new Error(json?.error ?? `Request failed (${res.status})`)
       }
       toast.success("Status updated")
-      onUpdate()
+      reloadForm()
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Failed to update status")
     }
@@ -307,12 +320,13 @@ export function VideoDetail({ video, onUpdate, readOnly }: VideoDetailProps) {
 
       <Separator />
 
-      {/* Form — always editable, remounts when video is saved */}
+      {/* Form — always editable, remounts on a newer copy (see useFormRemountKey) */}
       <VideoForm
         ref={formRef}
-        key={String(video.updatedAt)}
+        key={formKey}
         video={video}
-        onSuccess={() => onUpdate()}
+        onSuccess={reloadForm}
+        onUnsavedChange={setUnsaved}
       />
 
       <Separator />

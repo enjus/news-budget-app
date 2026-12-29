@@ -15,7 +15,7 @@ import { DndProvider } from "@/components/dnd/DndProvider"
 import { SortableCard } from "@/components/dnd/SortableCard"
 import { StoryCard } from "@/components/budget/StoryCard"
 import { VideoCard } from "@/components/budget/VideoCard"
-import { cn, bucketToUtcStamp } from "@/lib/utils"
+import { cn, bucketToUtcStamp, statusNeedsPubTime, PUB_TIME_REQUIRED_MESSAGE } from "@/lib/utils"
 import type { EnterpriseDateGroup } from "@/types/index"
 import { apiPath } from "@/lib/api-path"
 import { VIDEOS_ENABLED } from "@/lib/features"
@@ -267,6 +267,15 @@ export function EnterpriseView() {
 
       if (!sourceDate || targetDate === sourceDate) return
 
+      if (targetDate === "TBD") {
+        const source = groups.find((g) => g.date === sourceDate)
+        const dragged = (isStory ? source?.stories : source?.videos)?.find((x) => x.id === itemId)
+        if (dragged && statusNeedsPubTime(dragged.status)) {
+          toast.error(`${PUB_TIME_REQUIRED_MESSAGE}, so ${dragged.slug} can't move to TBD.`)
+          return
+        }
+      }
+
       // ── Optimistic update ────────────────────────────────────────────────
       const newGroups: EnterpriseDateGroup[] = groups.map((g) => {
         let stories = [...g.stories]
@@ -337,11 +346,12 @@ export function EnterpriseView() {
           ? apiPath(`/api/stories/${itemId}`)
           : apiPath(`/api/videos/${itemId}`)
 
-        await fetch(endpoint, {
+        const res = await fetch(endpoint, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(patchBody),
         })
+        if (!res.ok) throw new Error(`PATCH ${endpoint} failed with ${res.status}`)
       } catch (err) {
         console.error("Failed to update enterprise item date:", err)
         setLocalGroups(null)

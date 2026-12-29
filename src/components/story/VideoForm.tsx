@@ -2,10 +2,11 @@
 
 import { useState, useRef, useEffect, forwardRef, useImperativeHandle } from "react"
 import { useRouter } from "next/navigation"
-import { useForm, Controller } from "react-hook-form"
+import { useForm, Controller, type FieldErrors } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { toast } from "sonner"
 import { useUnsavedChangesWarning } from "@/lib/hooks/useUnsavedChangesWarning"
+import { useVersionedAutoSave } from "@/lib/hooks/useVersionedAutoSave"
 import { Check, ChevronsUpDown } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -36,7 +37,7 @@ import {
   updateVideoSchema,
   type CreateVideoInput,
 } from "@/lib/validations"
-import { STORY_STATUS_LABELS, PERSON_ROLE_LABELS, cn, todayString } from "@/lib/utils"
+import { STORY_STATUS_LABELS, PERSON_ROLE_LABELS, cn, todayString, nextRoundHourStamp, statusNeedsPubTime, PUB_TIME_REQUIRED_MESSAGE } from "@/lib/utils"
 import { DateTimePicker } from "@/components/ui/date-time-picker"
 import { AddMeChip } from "@/components/people/AddMeChip"
 import { usePendingAddMe, type PendingAssignment } from "@/lib/hooks/usePendingAddMe"
@@ -65,16 +66,25 @@ interface VideoFormInitialValues {
 export interface VideoFormHandle {
   submitNormal: () => void
   submitNotify: () => void
+  /** The version to send with a request made outside the form; waits for auto-saves. */
+  currentVersion: () => Promise<number | undefined>
+  /** Take the version from such a request once it's accepted. */
+  adoptVersion: (version: unknown) => void
 }
+
+/** Edit mode saves these on their own (a held status aside). */
+const AUTO_SAVED_FIELDS = ["status", "isEnterprise"]
 
 interface VideoFormProps {
   video?: VideoWithRelations
   initialValues?: VideoFormInitialValues
   onSuccess?: (id: string) => void
+  /** Edit mode: whether the form holds changes that haven't been saved. */
+  onUnsavedChange?: (unsaved: boolean) => void
 }
 
 export const VideoForm = forwardRef<VideoFormHandle, VideoFormProps>(
-function VideoForm({ video, initialValues, onSuccess }, ref) {
+function VideoForm({ video, initialValues, onSuccess, onUnsavedChange }, ref) {
   const isEdit = !!video
   const router = useRouter()
   const [pendingAssignments, setPendingAssignments] = useState<PendingAssignment[]>([])
@@ -118,8 +128,10 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
     handleSubmit,
     control,
     watch,
+    clearErrors,
+    getValues,
     setValue,
-    formState: { errors, isSubmitting, isDirty },
+    formState: { errors, isSubmitting, isDirty, dirtyFields },
   } = useForm<CreateVideoInput>({
     // Edit mode must validate against updateVideoSchema, not createVideoSchema —
     // onBudget isn't a real form field, and createVideoSchema's .default(true)
@@ -176,6 +188,13 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
   const watchedStatus = watch("status")
   const watchedIsEnterprise = watch("isEnterprise")
 
+  // Scheduled/published with a TBD date: can't be saved (see requirePubTimeForStatus).
+  const missingPubTime = onlinePubDateTBD && statusNeedsPubTime(watchedStatus)
+  // Status auto-saves on its own in edit mode, so it's held back while the
+  // *saved* video has no pub time, and goes out with the date on Save Changes.
+  const holdStatus =
+    statusNeedsPubTime(watchedStatus) && (!video?.onlinePubDate || video.onlinePubDateTBD)
+
   // For the trigger label: check live results first, then fall back to
   // video.story (edit mode) in case the linked story is outside the search window
   const selectedInResults = storyResults.find((r) => r.id === storyId)
@@ -190,9 +209,26 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
   const notifyRef = useRef(false)
   const draftRef = useRef(false)
 
+  const { autoSave, currentVersion, adoptVersion } = useVersionedAutoSave(
+    video ? `/api/videos/${video.id}` : null,
+    video?.version
+  )
+  // A timed status picked while the saved video has no pub time: not saved yet.
+  const [statusHeld, setStatusHeld] = useState(false)
+  // The publish time the form guessed, until the user opens the picker.
+  const suggestedPubDate = useRef<string | null>(null)
+
+  const hasUnsavedChanges =
+    isEdit && (statusHeld || Object.keys(dirtyFields).some((f) => !AUTO_SAVED_FIELDS.includes(f)))
+  useEffect(() => {
+    onUnsavedChange?.(hasUnsavedChanges)
+  }, [hasUnsavedChanges, onUnsavedChange])
+
   useImperativeHandle(ref, () => ({
-    submitNormal: () => { notifyRef.current = false; draftRef.current = false; handleSubmit(onSubmit)() },
-    submitNotify: () => { notifyRef.current = true; draftRef.current = false; handleSubmit(onSubmit)() },
+    submitNormal: () => { notifyRef.current = false; draftRef.current = false; handleSubmit(onSubmit, onInvalid)() },
+    submitNotify: () => { notifyRef.current = true; draftRef.current = false; handleSubmit(onSubmit, onInvalid)() },
+    currentVersion,
+    adoptVersion,
   }))
 
   // Auto-save status, isEnterprise on change (edit mode only).
@@ -206,19 +242,55 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
       return
     }
     const prev = prevAutoSaveValues.current
-    const message = watchedStatus !== prev.status
-      ? `Status → ${STORY_STATUS_LABELS[watchedStatus] ?? watchedStatus}`
-      : "Saved"
+    const statusChanged = watchedStatus !== prev.status
     prevAutoSaveValues.current = { status: watchedStatus, isEnterprise: watchedIsEnterprise }
-    fetch(apiPath(`/api/videos/${video!.id}`), {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: watchedStatus, isEnterprise: watchedIsEnterprise }),
-    })
-      .then((res) => res.ok ? toast.success(message, { duration: 2000 }) : res.json().then((j) => { throw new Error(j?.error) }))
-      .catch((err) => toast.error(err instanceof Error ? err.message : "Auto-save failed"))
+    // Only what changed: the form can outlive a refetch, so its other values may
+    // be older than what's saved.
+    const changes: Record<string, unknown> = {}
+    if (statusChanged) {
+      setStatusHeld(holdStatus)
+      if (!holdStatus) changes.status = watchedStatus
+      else if (getValues("onlinePubDate") && !onlinePubDateTBD) toast.info("Save your changes to update the status.")
+      else toast.info("Set a publish time, then save your changes to update the status.")
+    }
+    if (watchedIsEnterprise !== prev.isEnterprise) changes.isEnterprise = watchedIsEnterprise
+    if (Object.keys(changes).length === 0) return
+    autoSave(changes, changes.status ? `Status → ${STORY_STATUS_LABELS[watchedStatus] ?? watchedStatus}` : "Saved")
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [watchedStatus, watchedIsEnterprise])
+
+  // A blocked save must not leave its "notify"/"draft" choice behind for the
+  // next one. The date error gets a toast too: it can be off screen from the
+  // save buttons, and there's no input to focus while TBD is checked.
+  function onInvalid(errs: FieldErrors) {
+    notifyRef.current = false
+    draftRef.current = false
+    if (errs.onlinePubDate) toast.error(String(errs.onlinePubDate.message))
+  }
+
+  // Unchecking TBD usually means "now or soon", so start from the next round
+  // hour. Enterprise items are often days out, so those still need a deliberate
+  // pick. A date that's already there is never replaced.
+  function handleOnlineTBDChange(tbd: boolean) {
+    if (!tbd && !getValues("onlinePubDate") && !getValues("isEnterprise")) {
+      suggestedPubDate.current = nextRoundHourStamp()
+      setValue("onlinePubDate", suggestedPubDate.current, { shouldDirty: true })
+    }
+    setValue("onlinePubDateTBD", tbd, { shouldDirty: true })
+    clearErrors("onlinePubDate")
+  }
+
+  // Marked Enterprise after the guess was filled in: take the guess back, but
+  // never a date the user picked, or a guess they've opened the picker on.
+  function handleEnterpriseChange(isEnterprise: boolean) {
+    setValue("isEnterprise", isEnterprise, { shouldDirty: true })
+    if (!isEnterprise || !suggestedPubDate.current) return
+    if (getValues("onlinePubDate") === suggestedPubDate.current) {
+      setValue("onlinePubDate", null, { shouldDirty: true })
+      if (!getValues("onlinePubDateTBD")) toast.info("Removed the suggested publish time. Choose one for this Enterprise video.")
+    }
+    suggestedPubDate.current = null
+  }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async function onSubmit(data: any) {
@@ -242,10 +314,9 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
         otherUrl: data.otherUrl?.trim() || null,
       }
 
-      // Include version for optimistic locking on edits
-      if (isEdit && video?.version !== undefined) {
-        payload.version = video.version
-      }
+      // Include version for optimistic locking on edits. Not video.version: the
+      // auto-save moves the server's version without refreshing the prop.
+      if (isEdit) payload.version = await currentVersion()
 
       const url = apiPath(isEdit ? `/api/videos/${video!.id}` : "/api/videos")
       const method = isEdit ? "PATCH" : "POST"
@@ -267,6 +338,7 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
       }
 
       const saved = await res.json()
+      if (isEdit) adoptVersion(saved.version)
 
       // Post pending assignments after video creation
       if (!isEdit && pendingAssignments.length > 0) {
@@ -315,14 +387,14 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
       type="button"
       variant="outline"
       disabled={isSubmitting}
-      onClick={() => { draftRef.current = true; handleSubmit(onSubmit)() }}
+      onClick={() => { draftRef.current = true; handleSubmit(onSubmit, onInvalid)() }}
     >
       Save as Draft
     </Button>
   ) : null
 
   return (
-    <form id="video-form" onSubmit={handleSubmit(onSubmit)} className="space-y-5">
+    <form id="video-form" onSubmit={handleSubmit(onSubmit, onInvalid)} className="space-y-5">
 
       {/* Top action row — create mode only */}
       {!isEdit && (
@@ -428,6 +500,9 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
               </Select>
             )}
           />
+          {statusHeld && (
+            <p className="text-xs text-muted-foreground">Not saved yet. Goes out with Save Changes.</p>
+          )}
           {errors.status && (
             <p className="text-xs text-destructive">{errors.status.message}</p>
           )}
@@ -441,7 +516,7 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
               <Checkbox
                 id="vf-enterprise"
                 checked={field.value}
-                onCheckedChange={field.onChange}
+                onCheckedChange={(checked) => handleEnterpriseChange(checked === true)}
               />
             )}
           />
@@ -538,7 +613,7 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
                 <Checkbox
                   id="vf-online-tbd"
                   checked={field.value}
-                  onCheckedChange={field.onChange}
+                  onCheckedChange={(checked) => handleOnlineTBDChange(checked === true)}
                 />
               )}
             />
@@ -555,14 +630,17 @@ function VideoForm({ video, initialValues, onSuccess }, ref) {
                 <DateTimePicker
                   value={field.value ?? null}
                   onChange={field.onChange}
+                  onOpened={() => { suggestedPubDate.current = null }}
                 />
               )}
             />
           )}
         </div>
-        {errors.onlinePubDate && (
+        {missingPubTime ? (
+          <p className="text-xs text-destructive">{PUB_TIME_REQUIRED_MESSAGE}</p>
+        ) : errors.onlinePubDate && errors.onlinePubDate.message !== PUB_TIME_REQUIRED_MESSAGE ? (
           <p className="text-xs text-destructive">{String(errors.onlinePubDate.message)}</p>
-        )}
+        ) : null}
       </div>
 
       {/* Notes */}

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { isBeforeScheduleStart, SCHEDULE_START_LABEL } from "@/lib/schedule";
 import { TAG_COLOR_KEYS, TAG_ICON_KEYS, TAG_KEY_PATTERN, RESERVED_TAG_KEYS, labelToTagKey } from "@/lib/tags";
+import { PUB_TIME_REQUIRED_MESSAGE, statusNeedsPubTime } from "@/lib/utils";
 import { normalizeHandle, normalizePhone, SOCIAL_PLATFORM_LABELS, type SocialPlatform } from "@/lib/roster";
 import { ROSTER_LANGUAGE_CODES } from "@/lib/languages";
 import {
@@ -401,11 +402,26 @@ function requirePubDateField(
   }
 }
 
+// A Scheduled/Updating/Published item can't have a TBD online date. Like the
+// rule above, it only sees one payload: it covers creates and full form saves.
+// The PATCH routes check a status-only or date-only update against the saved
+// item with breaksPubTimeRule().
+function requirePubTimeForStatus(data: Record<string, unknown>, ctx: z.RefinementCtx) {
+  if (data.onlinePubDateTBD === true && statusNeedsPubTime(data.status)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["onlinePubDate"],
+      message: PUB_TIME_REQUIRED_MESSAGE,
+    });
+  }
+}
+
 function requirePubDatesWhenNotTBD(
   data: Record<string, unknown>,
   ctx: z.RefinementCtx
 ) {
   requirePubDateField(data, ctx, "onlinePubDateTBD", "onlinePubDate");
+  requirePubTimeForStatus(data, ctx);
   requirePubDateField(data, ctx, "printPubDateTBD", "printPubDate");
 }
 
@@ -414,6 +430,7 @@ function requireOnlinePubDateWhenNotTBD(
   ctx: z.RefinementCtx
 ) {
   requirePubDateField(data, ctx, "onlinePubDateTBD", "onlinePubDate");
+  requirePubTimeForStatus(data, ctx);
 }
 
 // ─── Story ────────────────────────────────────────────────────────────────────

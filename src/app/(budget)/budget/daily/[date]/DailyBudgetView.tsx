@@ -22,7 +22,7 @@ import {
 import { ColumnsView } from "@/components/budget/ColumnsView"
 import { AgendaView } from "@/components/budget/AgendaView"
 import { TeamFilterControl } from "@/components/budget/TeamFilterControl"
-import { todayString, cn, STORY_STATUS_LABELS, BUILTIN_INDICATORS, type IndicatorOption } from "@/lib/utils"
+import { todayString, cn, STORY_STATUS_LABELS, BUILTIN_INDICATORS, PUB_TIME_REQUIRED_MESSAGE, type IndicatorOption } from "@/lib/utils"
 import { useTags } from "@/lib/hooks/useTags"
 import { usePreferences } from "@/lib/hooks/usePreferences"
 import { useTeams } from "@/lib/hooks/useTeams"
@@ -140,6 +140,8 @@ export function DailyBudgetView({ date }: DailyBudgetViewProps) {
     setApplying(true)
     const snapshot = [...selectedItems.entries()] // capture before clearing
     try {
+      // Slugs of items skipped because the new status needs a publish time.
+      const skipped = new Map<string, string>()
       await Promise.all(
         snapshot.map(async ([compositeId]) => {
           const isStory = compositeId.startsWith("story-")
@@ -149,10 +151,21 @@ export function DailyBudgetView({ date }: DailyBudgetViewProps) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ status: bulkStatus }),
           })
-          if (!res.ok) throw new Error(`Failed to update ${compositeId}`)
+          if (res.ok) return
+          const json = await res.json().catch(() => ({}))
+          if (json?.code !== "PUB_TIME_REQUIRED") throw new Error(`Failed to update ${compositeId}`)
+          skipped.set(compositeId, json.slug)
         })
       )
-      const n = snapshot.length
+      const updated = snapshot.filter(([compositeId]) => !skipped.has(compositeId))
+      if (skipped.size > 0) {
+        toast.warning(
+          `Skipped ${skipped.size} with no publish time: ${[...skipped.values()].join(", ")}`,
+          { description: `${PUB_TIME_REQUIRED_MESSAGE}.`, duration: 10000 }
+        )
+      }
+      if (updated.length === 0) return // keep the selection so another status can be tried
+      const n = updated.length
       exitSelectMode()
       setRefreshTrigger((t) => t + 1)
       toast.success(`Updated ${n} ${n === 1 ? "item" : "items"}`, {
@@ -160,8 +173,8 @@ export function DailyBudgetView({ date }: DailyBudgetViewProps) {
         action: {
           label: "Undo",
           onClick: async () => {
-            await Promise.all(
-              snapshot.map(async ([compositeId, originalStatus]) => {
+            const results = await Promise.allSettled(
+              updated.map(async ([compositeId, originalStatus]) => {
                 const isStory = compositeId.startsWith("story-")
                 const id = compositeId.slice(isStory ? "story-".length : "video-".length)
                 const res = await fetch(apiPath(isStory ? `/api/stories/${id}` : `/api/videos/${id}`), {
@@ -172,6 +185,7 @@ export function DailyBudgetView({ date }: DailyBudgetViewProps) {
                 if (!res.ok) throw new Error(`Failed to undo ${compositeId}`)
               })
             )
+            if (results.some((r) => r.status === "rejected")) toast.error("Some changes couldn't be undone.")
             setRefreshTrigger((t) => t + 1)
           },
         },
