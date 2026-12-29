@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Stage 6b App Proxy smoke test for footage uploads
- * (docs/video-edit-requests.md §10, stage 6b; steps in docs/aws-vps-deployment.md §13).
+ * (docs/video-edit-requests.md §10 stage 6b; the steps are in §11).
  *
  * Uploads one file to a Video edit request through the real app URL (App
  * Proxy + Apache + BASE_PATH) with tus, printing each chunk's duration and
@@ -10,9 +10,10 @@
  *
  * Usage (from a checkout with node_modules installed, outside the office network):
  *
- *   SMOKE_SESSION_COOKIE=<value> node scripts/tus-smoke-test.mjs <base-url> <request-id> <file> [options]
+ *   read -rs SMOKE_COOKIE_HEADER && export SMOKE_COOKIE_HEADER   # paste the cookies, press Return
+ *   node scripts/tus-smoke-test.mjs <base-url> <request-id> <file> [options]
  *
- *   <base-url>   the app's URL including BASE_PATH, e.g. https://newsbudget.example.com/news-budget
+ *   <base-url>   the app's URL including BASE_PATH, e.g. https://ornews-advancelocal.msappproxy.net
  *   <request-id> a Video edit request you may upload to (REQUESTED, ASSIGNED or IN_PROGRESS)
  *   <file>       the file to upload
  *
@@ -23,11 +24,18 @@
  *   --resume                continue the upload saved in that file from the
  *                           server's offset, then download and compare
  *
- * SMOKE_SESSION_COOKIE is the session cookie's value, copied from a signed-in
- * browser (DevTools → Application → Cookies): `__Secure-next-auth.session-token`
- * on https, `next-auth.session-token` on http. Give either the bare value or
- * the whole `name=value` pair. Never a password. The cookie is a live login:
- * don't paste it into chat or commit it, and sign out afterwards to end it.
+ * Auth: production is behind Azure App Proxy with Microsoft pre-authentication,
+ * so a script can't sign in. It borrows a signed-in browser's cookies instead:
+ * SMOKE_COOKIE_HEADER is a Cookie header line, `name=value` pairs joined by
+ * "; ", holding the App Proxy cookies (names starting `AzureAppProxy`) and the
+ * app's session cookie (`__Secure-next-auth.session-token`, or its `.0`, `.1`
+ * parts), copied from Chrome DevTools → Application → Cookies for
+ * https://ornews-advancelocal.msappproxy.net. docs/video-edit-requests.md §11
+ * (stage 6b, step 5) says exactly how. It's read from the environment only,
+ * never a command-line argument, so it stays out of shell history. Those
+ * cookies are a live sign-in: don't paste them anywhere else, and sign out of
+ * the app afterwards to end them. A redirect to login.microsoftonline.com means
+ * App Proxy didn't accept them; the script stops and says so.
  *
  * Exit codes: 0 finished and hashes match, 2 interrupted on purpose, 1 anything else.
  */
@@ -43,8 +51,9 @@ const MiB = 1024 * 1024
 function usage(message) {
   if (message) console.error(`Error: ${message}\n`)
   console.error(
-    "Usage: SMOKE_SESSION_COOKIE=<value> node scripts/tus-smoke-test.mjs <base-url> <request-id> <file>\n" +
-      "         [--chunk-mb 16] [--interrupt-after <MiB>] [--resume]",
+    "Usage: node scripts/tus-smoke-test.mjs <base-url> <request-id> <file>\n" +
+      "         [--chunk-mb 16] [--interrupt-after <MiB>] [--resume]\n" +
+      "Cookies go in SMOKE_COOKIE_HEADER (read -rs SMOKE_COOKIE_HEADER && export SMOKE_COOKIE_HEADER).",
   )
   process.exit(1)
 }
@@ -63,6 +72,9 @@ for (let i = 0; i < args.length; i++) {
   else if (a.startsWith("--")) usage(`unknown option ${a}`)
   else positional.push(a)
 }
+if (args.some((a) => /next-auth|AzureAppProxy/i.test(a))) {
+  usage("pass cookies in SMOKE_COOKIE_HEADER, never on the command line (it would land in shell history)")
+}
 if (positional.length !== 3) usage()
 const [baseArg, visualId, filePath] = positional
 if (!(options.chunkMb > 0)) usage("--chunk-mb must be a positive number")
@@ -71,12 +83,73 @@ if (options.interruptAfter !== null && options.resume) usage("use --interrupt-af
 if (!existsSync(filePath)) usage(`no such file: ${filePath}`)
 
 const base = baseArg.replace(/\/+$/, "")
-const baseUrl = new URL(base)
+let baseUrl
+try {
+  baseUrl = new URL(base)
+} catch {
+  usage(`not a URL: ${baseArg}`)
+}
 const endpoint = `${base}/api/visuals/uploads`
-const rawCookie = (process.env.SMOKE_SESSION_COOKIE ?? "").trim()
-if (!rawCookie) usage("set SMOKE_SESSION_COOKIE to the browser's session cookie value")
-const cookieName = baseUrl.protocol === "https:" ? "__Secure-next-auth.session-token" : "next-auth.session-token"
-const cookie = rawCookie.includes("=") && /^[\w.-]+=/.test(rawCookie) ? rawCookie : `${cookieName}=${rawCookie}`
+
+// ─── Cookies ─────────────────────────────────────────────────────────────────
+
+const cookie = (process.env.SMOKE_COOKIE_HEADER ?? "")
+  .replace(/^\s*cookie:\s*/i, "") // tolerate a pasted "Cookie: …" line
+  .replace(/[\r\n]+/g, "")
+  .trim()
+if (!cookie) {
+  usage(
+    "set SMOKE_COOKIE_HEADER to the browser's cookies, `name=value` pairs joined by \"; \" " +
+      "(see docs/video-edit-requests.md §11, stage 6b step 5)",
+  )
+}
+const cookieNames = cookie
+  .split(";")
+  .map((pair) => pair.trim())
+  .filter(Boolean)
+  .map((pair) => (pair.includes("=") ? pair.slice(0, pair.indexOf("=")).trim() : null))
+if (cookieNames.includes(null)) {
+  usage("SMOKE_COOKIE_HEADER must be `name=value` pairs joined by \"; \"; one entry has no \"=\"")
+}
+const hasSession = cookieNames.some((n) => /^(__Secure-)?next-auth\.session-token(\.\d+)?$/.test(n))
+const hasAppProxy = cookieNames.some((n) => n.startsWith("AzureAppProxy"))
+// Names only, never values.
+console.log(`Cookies: ${cookieNames.join(", ")}`)
+if (!hasSession) usage("SMOKE_COOKIE_HEADER has no next-auth.session-token cookie (the app's sign-in)")
+if (!hasAppProxy && baseUrl.hostname.endsWith(".msappproxy.net")) {
+  usage("SMOKE_COOKIE_HEADER has no AzureAppProxy… cookie, which App Proxy needs before the request reaches the app")
+}
+
+/**
+ * Null for a non-redirect; otherwise why the script must stop. App Proxy
+ * answers an unaccepted or expired pre-authentication cookie with a redirect
+ * to Microsoft's sign-in page, which a script can't follow.
+ */
+function redirectProblem(status, location) {
+  if (status < 300 || status >= 400) return null
+  let host = ""
+  try {
+    host = new URL(location ?? "", base).hostname
+  } catch {
+    // keep host blank
+  }
+  if (host === "login.microsoftonline.com" || host.endsWith(".microsoftonline.com") || host.endsWith(".microsoft.com")) {
+    return (
+      `Redirected to ${host} (Microsoft sign-in): App Proxy didn't accept the AzureAppProxy… cookies, ` +
+      "or they've expired. Sign in again in Chrome, copy the cookies again " +
+      "(docs/video-edit-requests.md §11, stage 6b step 5) and re-run."
+    )
+  }
+  return `Redirected (${status}) to ${location || "an empty Location"}, where an API response was expected. Check the base URL and the cookies.`
+}
+
+function stopOnRedirect(res) {
+  const problem = redirectProblem(res.status, res.headers.get("location"))
+  if (problem) {
+    console.error(`\n${problem}`)
+    process.exit(1)
+  }
+}
 
 const size = statSync(filePath).size
 const chunkSize = Math.floor(options.chunkMb * MiB)
@@ -84,9 +157,14 @@ const stateFile = `.tus-smoke-${path.basename(filePath)}.url`
 
 // ─── Preflight: signed in, uploads on ────────────────────────────────────────
 
-const config = await fetch(`${base}/api/visuals/uploads/config`, { headers: { Cookie: cookie } })
+const config = await fetch(`${base}/api/visuals/uploads/config`, { headers: { Cookie: cookie }, redirect: "manual" })
+stopOnRedirect(config)
 if (config.status === 401) {
-  console.error("401 from the config endpoint: the session cookie is missing, expired or for another site.")
+  console.error("401 from the app: App Proxy let the request through, but the next-auth session cookie is missing or expired.")
+  process.exit(1)
+}
+if (!(config.headers.get("content-type") ?? "").includes("application/json")) {
+  console.error(`The config endpoint answered ${config.status} with ${config.headers.get("content-type") || "no content type"}, not JSON: probably a sign-in or error page. Check the base URL and the cookies.`)
   process.exit(1)
 }
 const configBody = await config.json().catch(() => null)
@@ -115,6 +193,7 @@ if (options.resume) {
 const timings = [] // { method, status, ms, bytes }
 const started = Date.now()
 let interrupted = false
+let redirected = false
 
 const result = await new Promise((resolve) => {
   const requestStart = new Map()
@@ -135,6 +214,14 @@ const result = await new Promise((resolve) => {
       const ms = Date.now() - (requestStart.get(req) ?? Date.now())
       const method = req.getMethod()
       const status = res.getStatus()
+      // A cookie can expire mid-upload: stop rather than retry into a sign-in page.
+      const problem = redirectProblem(status, res.getHeader("Location"))
+      if (problem && !redirected) {
+        redirected = true
+        console.log(`${method.padEnd(5)} ${status} ${String(ms).padStart(6)} ms  -> ${res.getHeader("Location") ?? ""}`)
+        upload.abort(false).then(() => resolve({ error: new Error(problem) }))
+        return
+      }
       const offset = res.getHeader("Upload-Offset")
       timings.push({ method, status, ms })
       const at = offset ? ` offset ${(Number(offset) / MiB).toFixed(1)} MiB` : ""
@@ -208,7 +295,8 @@ console.log("Hashing the local file…")
 const localHash = await sha256File(filePath)
 console.log(`Downloading /api/visuals/${visualId}/files/${fileId}…`)
 const dlStarted = Date.now()
-const res = await fetch(`${base}/api/visuals/${visualId}/files/${fileId}`, { headers: { Cookie: cookie } })
+const res = await fetch(`${base}/api/visuals/${visualId}/files/${fileId}`, { headers: { Cookie: cookie }, redirect: "manual" })
+stopOnRedirect(res)
 if (!res.ok || !res.body) {
   console.error(`Download returned ${res.status}: ${(await res.text().catch(() => "")).slice(0, 300)}`)
   process.exit(1)
