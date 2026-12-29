@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest"
-import { groupPeople, isObservedHoliday, isWeekend } from "./groupPeople"
+import { countOnShift, groupPeople, isObservedHoliday, isWeekend } from "./groupPeople"
 import type { DaySchedulePerson } from "@/lib/hooks/useDaySchedule"
 
 function person(id: string, resolved: DaySchedulePerson["resolved"]): DaySchedulePerson {
@@ -51,6 +51,25 @@ describe("groupPeople", () => {
     expect(grouped.working.map((p) => p.id)).toEqual(["tue-sat", "override-worker"])
     expect(grouped.regularlyOff).toEqual([])
     expect(grouped.out.map((p) => p.id)).toEqual(["out"])
+  })
+})
+
+describe("countOnShift", () => {
+  const outAllDay = person("out", { split: false, status: "off", reason: "availability", source: { date: "2027-01-09", segment: "FULL_DAY", status: "OUT" } })
+  const outHalfDay = person("half", {
+    split: true,
+    am: { status: "off", reason: "availability", source: { date: "2027-01-09", segment: "MORNING", status: "OUT" } },
+    pm: { status: "working", source: "shift", shiftRoles: ["EDITOR"], baseline: { status: "off", reason: "regular" } },
+  })
+
+  it("counts someone with two roles once", () => {
+    expect(countOnShift([{ personId: "a" }, { personId: "a" }], [])).toEqual({ total: 1, out: 0 })
+  })
+
+  it("counts only shift workers who are out all day as out", () => {
+    const offShift = { ...outAllDay, id: "not-on-shift" }
+    const shifts = [{ personId: "out" }, { personId: "out" }, { personId: "half" }]
+    expect(countOnShift(shifts, [outAllDay, outHalfDay, offShift])).toEqual({ total: 2, out: 1 })
   })
 })
 

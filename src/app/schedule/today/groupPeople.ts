@@ -4,7 +4,7 @@
 // same "pure function, unit-tested" precedent as computeWeekDiff() etc. in
 // src/lib/schedule.ts.
 
-import type { DaySchedulePerson } from "@/lib/hooks/useDaySchedule"
+import type { DaySchedulePerson, DayShiftAssignment } from "@/lib/hooks/useDaySchedule"
 import { findObservedHoliday } from "@/lib/schedule"
 import { dateOnly } from "@/lib/utils"
 
@@ -66,4 +66,17 @@ export function groupPeople(
   }
 
   return grouped
+}
+
+/** Head count for the "On shift" heading: people, not roles (one person can
+ *  hold several), plus how many of them are out all day. An explicit OUT entry
+ *  beats a shift, but the shift stays listed until it's reassigned. Someone
+ *  out for only half the day still counts as covering. */
+export function countOnShift(
+  shifts: Pick<DayShiftAssignment, "personId">[],
+  people: DaySchedulePerson[]
+): { total: number; out: number } {
+  const ids = new Set(shifts.map((s) => s.personId))
+  const out = people.filter((p) => ids.has(p.id) && !p.resolved.split && p.resolved.status === "off").length
+  return { total: ids.size, out }
 }

@@ -9,7 +9,7 @@ import { dateOnly, toDateString, todayString, displayName, SHIFT_ROLES, SHIFT_RO
 import { resolvedSegmentLabel } from "@/components/schedule/AvailabilityChip"
 import { SCHEDULE_START_DATE, SCHEDULE_START_LABEL, clampToScheduleStart, isBeforeScheduleStart } from "@/lib/schedule"
 import { FloorDateInput } from "@/components/schedule/FloorDateInput"
-import { groupPeople, isObservedHoliday, isWeekend, type GroupedDay } from "./groupPeople"
+import { countOnShift, groupPeople, isObservedHoliday, isWeekend, type GroupedDay } from "./groupPeople"
 import type { DaySchedulePerson, DayShiftAssignment } from "@/lib/hooks/useDaySchedule"
 import type { CalendarMarker } from "@prisma/client"
 
@@ -27,14 +27,15 @@ interface TodayViewProps {
  *  roles are worth surfacing on the absence board regardless of whether the
  *  day is a holiday, a weekend, or an ad-hoc coverage day; unfilled roles
  *  stay a /schedule/shifts-only concern. */
-function ShiftSection({ shifts }: { shifts: DayShiftAssignment[] }) {
+function ShiftSection({ shifts, people }: { shifts: DayShiftAssignment[]; people: DaySchedulePerson[] }) {
   if (shifts.length === 0) return null
+  const { total, out } = countOnShift(shifts, people)
   const sorted = [...shifts].sort(
     (a, b) => SHIFT_ROLES.indexOf(a.shiftRole) - SHIFT_ROLES.indexOf(b.shiftRole)
   )
   return (
     <div className="space-y-2">
-      <h2 className="text-sm font-medium">On shift ({shifts.length})</h2>
+      <h2 className="text-sm font-medium">On shift ({total}{out > 0 && `, ${out} out`})</h2>
       <div className="space-y-1.5">
         {sorted.map((s) => (
           <div key={s.id} className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
@@ -186,7 +187,7 @@ export function TodayView({ date, onDateChange, people, teams, markers, shifts, 
         </div>
       )}
 
-      {!untracked && !isLoading && <ShiftSection shifts={shifts} />}
+      {!untracked && !isLoading && <ShiftSection shifts={shifts} people={people} />}
 
       {untracked ? null : isLoading ? (
         <div className="space-y-2">
@@ -201,7 +202,7 @@ export function TodayView({ date, onDateChange, people, teams, markers, shifts, 
       ) : (
         <div className="space-y-6">
           <p className="text-sm text-muted-foreground">
-            {weekend && `${shifts.length} on shift · ${grouped.working.length} working without a shift · `}
+            {weekend && `${grouped.working.length} working without a shift · `}
             {grouped.out.length} out · {grouped.halfDay.length} half {grouped.halfDay.length === 1 ? "day" : "days"} ·{" "}
             {grouped.unavailable.length} unavailable
             {!weekend && ` · ${grouped.regularlyOff.length} regularly off`}
