@@ -9,7 +9,7 @@ import { dateOnly, toDateString, todayString, displayName, SHIFT_ROLES, SHIFT_RO
 import { resolvedSegmentLabel } from "@/components/schedule/AvailabilityChip"
 import { SCHEDULE_START_DATE, SCHEDULE_START_LABEL, clampToScheduleStart, isBeforeScheduleStart } from "@/lib/schedule"
 import { FloorDateInput } from "@/components/schedule/FloorDateInput"
-import { groupPeople, isObservedHoliday, type GroupedDay } from "./groupPeople"
+import { countOnShift, groupPeople, isObservedHoliday, isWeekend, type GroupedDay } from "./groupPeople"
 import type { DaySchedulePerson, DayShiftAssignment } from "@/lib/hooks/useDaySchedule"
 import type { CalendarMarker } from "@prisma/client"
 
@@ -27,14 +27,15 @@ interface TodayViewProps {
  *  roles are worth surfacing on the absence board regardless of whether the
  *  day is a holiday, a weekend, or an ad-hoc coverage day; unfilled roles
  *  stay a /schedule/shifts-only concern. */
-function ShiftSection({ shifts }: { shifts: DayShiftAssignment[] }) {
+function ShiftSection({ shifts, people }: { shifts: DayShiftAssignment[]; people: DaySchedulePerson[] }) {
   if (shifts.length === 0) return null
+  const { total, out } = countOnShift(shifts, people)
   const sorted = [...shifts].sort(
     (a, b) => SHIFT_ROLES.indexOf(a.shiftRole) - SHIFT_ROLES.indexOf(b.shiftRole)
   )
   return (
     <div className="space-y-2">
-      <h2 className="text-sm font-medium">On shift ({shifts.length})</h2>
+      <h2 className="text-sm font-medium">On shift ({total}{out > 0 && `, ${out} out`})</h2>
       <div className="space-y-1.5">
         {sorted.map((s) => (
           <div key={s.id} className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
@@ -139,15 +140,10 @@ function Section({ title, people, teamsById, muted, collapsible }: {
 export function TodayView({ date, onDateChange, people, teams, markers, shifts, isLoading }: TodayViewProps) {
   const teamsById = useMemo(() => new Map(teams.map((t) => [t.id, t.name])), [teams])
   const holiday = useMemo(() => isObservedHoliday(date, markers), [date, markers])
-  const grouped: GroupedDay = useMemo(() => groupPeople(people, holiday !== null), [people, holiday])
-  // On a holiday, anyone already on the formal shift roster is inherently
-  // "working" — ShiftSection says so with more detail (role) than this
-  // section can. Only surface the edge case here: someone working the
-  // holiday via an availability override who ISN'T on the shift roster.
-  const shiftIds = useMemo(() => new Set(shifts.map((s) => s.personId)), [shifts])
-  const workingOnHolidayNotOnShift = useMemo(
-    () => grouped.workingOnHoliday.filter((p) => !shiftIds.has(p.id)),
-    [grouped.workingOnHoliday, shiftIds]
+  const weekend = isWeekend(date)
+  const grouped: GroupedDay = useMemo(
+    () => groupPeople(people, { weekend, shiftPersonIds: new Set(shifts.map((s) => s.personId)) }),
+    [people, weekend, shifts]
   )
 
   // Issue #85: before the cutover the board has nothing true to say — the
@@ -191,7 +187,7 @@ export function TodayView({ date, onDateChange, people, teams, markers, shifts, 
         </div>
       )}
 
-      {!untracked && !isLoading && <ShiftSection shifts={shifts} />}
+      {!untracked && !isLoading && <ShiftSection shifts={shifts} people={people} />}
 
       {untracked ? null : isLoading ? (
         <div className="space-y-2">
@@ -200,23 +196,24 @@ export function TodayView({ date, onDateChange, people, teams, markers, shifts, 
           ))}
         </div>
       ) : holiday ? (
-        <div className="space-y-4">
-          <Section title="Working" people={workingOnHolidayNotOnShift} teamsById={teamsById} />
-          {shifts.length === 0 && workingOnHolidayNotOnShift.length === 0 && (
-            <p className="text-sm text-muted-foreground">Nobody is scheduled to work today.</p>
-          )}
-        </div>
+        // Everyone not on shift is assumed to be off, so the shift list above
+        // is the whole board.
+        shifts.length === 0 && <p className="text-sm text-muted-foreground">Nobody is on shift.</p>
       ) : (
         <div className="space-y-6">
           <p className="text-sm text-muted-foreground">
+            {weekend && `${grouped.working.length} working without a shift · `}
             {grouped.out.length} out · {grouped.halfDay.length} half {grouped.halfDay.length === 1 ? "day" : "days"} ·{" "}
-            {grouped.unavailable.length} unavailable · {grouped.regularlyOff.length} regularly off
+            {grouped.unavailable.length} unavailable
+            {!weekend && ` · ${grouped.regularlyOff.length} regularly off`}
           </p>
+          <Section title="Working" people={grouped.working} teamsById={teamsById} />
           <Section title="Out" people={grouped.out} teamsById={teamsById} />
           <Section title="Half day" people={grouped.halfDay} teamsById={teamsById} />
           <Section title="Unavailable" people={grouped.unavailable} teamsById={teamsById} />
           <Section title="Regularly off" people={grouped.regularlyOff} teamsById={teamsById} muted collapsible />
-          {grouped.out.length === 0 &&
+          {!weekend &&
+            grouped.out.length === 0 &&
             grouped.halfDay.length === 0 &&
             grouped.unavailable.length === 0 &&
             grouped.regularlyOff.length === 0 && (

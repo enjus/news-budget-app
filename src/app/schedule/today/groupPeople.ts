@@ -4,20 +4,23 @@
 // same "pure function, unit-tested" precedent as computeWeekDiff() etc. in
 // src/lib/schedule.ts.
 
-import type { DaySchedulePerson } from "@/lib/hooks/useDaySchedule"
-import { findObservedHoliday, type ResolvedSegment } from "@/lib/schedule"
+import type { DaySchedulePerson, DayShiftAssignment } from "@/lib/hooks/useDaySchedule"
+import { findObservedHoliday } from "@/lib/schedule"
+import { dateOnly } from "@/lib/utils"
 
 export interface GroupedDay {
   out: DaySchedulePerson[]
   halfDay: DaySchedulePerson[]
   unavailable: DaySchedulePerson[]
+  /** Empty on a weekend, where being off is the norm. */
   regularlyOff: DaySchedulePerson[]
-  /** Only populated when `isHoliday` — who's working despite the holiday. */
-  workingOnHoliday: DaySchedulePerson[]
+  /** Weekends only: working the whole day (standing pattern or an explicit
+   *  WORKING entry) without a shift role. */
+  working: DaySchedulePerson[]
 }
 
-/** Whether an observed HOLIDAY marker covers `date` — flips the board from
- *  "who's out" to "who's working" (issue #19 §5). Thin wrapper over the
+/** Whether an observed HOLIDAY marker covers `date` — on one, the board lists
+ *  only the shift roster, since everyone else is assumed to be off. Thin wrapper over the
  *  shared findObservedHoliday() (src/lib/schedule.ts) rather than its own
  *  copy of the date-range/kind/observed check. */
 export function isObservedHoliday(
@@ -28,29 +31,24 @@ export function isObservedHoliday(
   return holiday ? { label: holiday.label } : null
 }
 
-export function groupPeople(people: DaySchedulePerson[], isHoliday: boolean): GroupedDay {
-  const grouped: GroupedDay = { out: [], halfDay: [], unavailable: [], regularlyOff: [], workingOnHoliday: [] }
+/** Saturday or Sunday: the standing shift days, when most of the roster is
+ *  off. A weekday that merely has an ad-hoc shift isn't one — nearly everyone
+ *  works it, so it stays an absence board. */
+export function isWeekend(date: string): boolean {
+  const weekday = dateOnly(date).getUTCDay()
+  return weekday === 0 || weekday === 6
+}
+
+/** Buckets a non-holiday date. `shiftPersonIds` are the people already in the
+ *  "On shift" list, so a weekend doesn't list them again as working. */
+export function groupPeople(
+  people: DaySchedulePerson[],
+  { weekend, shiftPersonIds }: { weekend: boolean; shiftPersonIds: Set<string> }
+): GroupedDay {
+  const grouped: GroupedDay = { out: [], halfDay: [], unavailable: [], regularlyOff: [], working: [] }
 
   for (const person of people) {
     const { resolved } = person
-
-    if (isHoliday) {
-      // "Working" on a holiday only happens via a shift assignment or an
-      // explicit override (the standing pattern always loses to an observed
-      // holiday per resolveDay()'s precedence order) — that includes a constrained
-      // UNAVAILABLE override, since presence (even off-site) is still the
-      // exceptional thing the holiday view is surfacing. Check both halves
-      // of a split day — someone with only a morning WORKING override (PM
-      // falling back to the holiday) is still scheduled and must not be
-      // dropped just because the day as a whole is split.
-      const isPresentSegment = (segment: ResolvedSegment) =>
-        (segment.status === "working" && segment.source !== "pattern") || segment.status === "unavailable"
-      const isPresent = resolved.split
-        ? isPresentSegment(resolved.am) || isPresentSegment(resolved.pm)
-        : isPresentSegment(resolved)
-      if (isPresent) grouped.workingOnHoliday.push(person)
-      continue
-    }
 
     if (resolved.split) {
       grouped.halfDay.push(person)
@@ -59,11 +57,26 @@ export function groupPeople(people: DaySchedulePerson[], isHoliday: boolean): Gr
     } else if (resolved.status === "unavailable") {
       grouped.unavailable.push(person)
     } else if (resolved.status === "off" && resolved.reason === "regular") {
-      grouped.regularlyOff.push(person)
+      if (!weekend) grouped.regularlyOff.push(person)
+    } else if (resolved.status === "working" && weekend && !shiftPersonIds.has(person.id)) {
+      grouped.working.push(person)
     }
-    // resolved.status === "working" via the standing pattern (working
-    // normally) is deliberately not bucketed — never listed on the board.
+    // Working on a weekday is deliberately not bucketed — it's the norm, so
+    // the board never lists it.
   }
 
   return grouped
+}
+
+/** Head count for the "On shift" heading: people, not roles (one person can
+ *  hold several), plus how many of them are out all day. An explicit OUT entry
+ *  beats a shift, but the shift stays listed until it's reassigned. Someone
+ *  out for only half the day still counts as covering. */
+export function countOnShift(
+  shifts: Pick<DayShiftAssignment, "personId">[],
+  people: DaySchedulePerson[]
+): { total: number; out: number } {
+  const ids = new Set(shifts.map((s) => s.personId))
+  const out = people.filter((p) => ids.has(p.id) && !p.resolved.split && p.resolved.status === "off").length
+  return { total: ids.size, out }
 }
