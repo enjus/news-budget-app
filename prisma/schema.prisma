@@ -85,6 +85,7 @@ model Person {
   visuals          Visual[]          @relation("visualAssigned")
   visualsRequested Visual[]          @relation("visualsRequested")
   visualsEdited    Visual[]          @relation("visualsEdited")
+  visualFilesUploaded VisualFile[]   @relation("visualFilesUploaded")
   videoAssignments VideoAssignment[]
   teamMemberships  TeamMember[]
   commentMentions  CommentMention[]
@@ -385,6 +386,15 @@ model Visual {
   footageUrl           String?  // OneDrive/SharePoint footage folder (https)
   // "Link to the finished work", any type, set when marking delivered (https).
   deliveredUrl         String?
+  // Footage retention (docs/video-edit-requests.md §8). Genuine instants: show
+  // with formatTimestampPacific, never formatPubDate. footageDeleteAfter is set
+  // when a request with files is delivered, declined or canceled; the nightly
+  // cron warns 7 days before it, then deletes the files. Dates come from
+  // src/lib/visual-uploads.ts.
+  footageDeleteAfter   DateTime?
+  footageWarnedAt      DateTime?
+  footageDeletedAt     DateTime?
+  files                VisualFile[]
   // archive + icalSequence are unused until later slices; here so they need no second db push.
   archived      Boolean   @default(false)
   archivedAt    DateTime?
@@ -396,6 +406,28 @@ model Visual {
   @@index([storyId])
   @@index([personId])
   @@index([archived])
+}
+
+// Footage uploaded to a Video edit request (docs/video-edit-requests.md §5).
+// The file is on disk at <VISUAL_UPLOAD_DIR>/<visualId>/<id>, built only from
+// these ids (footageFilePath() in src/lib/visual-uploads.ts); `filename` is
+// display-only, never a path.
+model VisualFile {
+  id           String    @id @default(cuid()) // also the tus upload id's last segment
+  visual       Visual    @relation(fields: [visualId], references: [id], onDelete: Cascade)
+  visualId     String
+  filename     String    // original name, sanitized for display/download
+  contentType  String?   // as the browser reported; never used when serving
+  size         BigInt    // declared Upload-Length (files exceed 2^31); Number() it for JSON
+  // VisualFileStatus: UPLOADING | COMPLETE
+  status       String    @default("UPLOADING")
+  uploadedBy   Person?   @relation("visualFilesUploaded", fields: [uploadedById], references: [id], onDelete: SetNull)
+  uploadedById String?
+  createdAt    DateTime  @default(now())
+  completedAt  DateTime?
+  deletedAt    DateTime? // set by the retention purge; the row stays as a record
+
+  @@index([visualId])
 }
 
 // Where each visual type's desk email goes (issue #23, slice 3 §14), edited at

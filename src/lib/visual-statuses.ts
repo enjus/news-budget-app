@@ -97,14 +97,23 @@ export function canTransition(from: string, to: string): boolean {
 /**
  * Splits a story's visuals for the story-delete transaction: `unplaceIds` keep
  * their row with `storyId = null`, `deleteIds` go with the story.
+ *
+ * `hasFiles` is whether the request has uploaded footage not yet deleted
+ * (finished or still uploading). Any request with footage is unplaced instead,
+ * whatever its status, so a mistaken story delete can't destroy someone's
+ * footage (docs/video-edit-requests.md decision 8); retention deletes it later.
+ * A PLANNED credit never has files.
  */
 export function partitionVisualsForStoryDelete(
-  visuals: { id: string; status: string }[],
+  visuals: { id: string; status: string; hasFiles?: boolean }[],
 ): { deleteIds: string[]; unplaceIds: string[] } {
   const deleteIds: string[] = []
   const unplaceIds: string[] = []
   for (const v of visuals) {
-    if ((UNPLACE_ON_STORY_DELETE_STATUSES as readonly string[]).includes(v.status)) unplaceIds.push(v.id)
+    const keep =
+      (UNPLACE_ON_STORY_DELETE_STATUSES as readonly string[]).includes(v.status) ||
+      (v.hasFiles === true && v.status !== "PLANNED")
+    if (keep) unplaceIds.push(v.id)
     else deleteIds.push(v.id)
   }
   return { deleteIds, unplaceIds }

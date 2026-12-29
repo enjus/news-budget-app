@@ -37,6 +37,7 @@ import {
   type VisualActor,
   type VisualButton,
   type VisualPermissionTarget,
+  type FootageFileTarget,
   videoEditProblems,
   videoEditColumns,
   requestDisplayName,
@@ -708,6 +709,25 @@ describe("partitionVisualsForStoryDelete", () => {
     expect(partitionVisualsForStoryDelete([{ id: "x", status: "BOGUS" }])).toEqual({ deleteIds: ["x"], unplaceIds: [] })
     expect(partitionVisualsForStoryDelete([])).toEqual({ deleteIds: [], unplaceIds: [] })
   })
+
+  it("unplaces any request with footage, whatever its status (decision 8)", () => {
+    const visuals = VISUAL_STATUSES.map((status) => ({ id: status, status, hasFiles: true }))
+    const { deleteIds, unplaceIds } = partitionVisualsForStoryDelete(visuals)
+    expect(unplaceIds.sort()).toEqual(["ASSIGNED", "CANCELED", "DECLINED", "DELIVERED", "IN_PROGRESS", "REQUESTED"])
+    // A PLANNED credit can't have files; if one somehow claims to, it goes with the story as before.
+    expect(deleteIds).toEqual(["PLANNED"])
+  })
+
+  it("treats hasFiles false or missing as today's rules", () => {
+    const off = VISUAL_STATUSES.map((status) => ({ id: status, status, hasFiles: false }))
+    expect(partitionVisualsForStoryDelete(off).unplaceIds.sort()).toEqual(["DELIVERED", "IN_PROGRESS"])
+    expect(
+      partitionVisualsForStoryDelete([
+        { id: "a", status: "REQUESTED", hasFiles: true },
+        { id: "b", status: "REQUESTED" },
+      ]),
+    ).toEqual({ deleteIds: ["b"], unplaceIds: ["a"] })
+  })
 })
 
 describe("parseDataUrl", () => {
@@ -1203,6 +1223,7 @@ describe("requestDetailsPatch (PATCH against the merged row)", () => {
       problems: [],
       description: "New brief",
       videoColumns: null,
+      conflict: null,
     })
     expect(requestDetailsPatch(photo, { notes: "x" } as never).description).toBeUndefined()
   })
@@ -1236,7 +1257,7 @@ describe("requestDetailsPatch (PATCH against the merged row)", () => {
   })
 
   it("leaves a legacy VIDEO request alone when nothing video is touched", () => {
-    expect(requestDetailsPatch(legacyVideo, {})).toEqual({ problems: [], description: undefined, videoColumns: null })
+    expect(requestDetailsPatch(legacyVideo, {})).toEqual({ problems: [], description: undefined, videoColumns: null, conflict: null })
     expect(requestDetailsPatch(legacyVideo, { description: "New brief" }).problems).toEqual([])
   })
 
@@ -1265,6 +1286,204 @@ describe("requestDetailsPatch (PATCH against the merged row)", () => {
   })
 
   it("ignores video fields sent for another type", () => {
-    expect(requestDetailsPatch(photo, { videoHeadline: "Stray" })).toEqual({ problems: [], description: undefined, videoColumns: null })
+    expect(requestDetailsPatch(photo, { videoHeadline: "Stray" })).toEqual({
+      problems: [],
+      description: undefined,
+      videoColumns: null,
+      conflict: null,
+    })
+  })
+
+  it("refuses changing away from VIDEO while it has files, with a 409 conflict", () => {
+    expect(requestDetailsPatch(video, { type: "PHOTO", description: "Portrait" }, 2).conflict).toBe("Remove the uploaded footage first")
+    expect(requestDetailsPatch(video, { type: "PHOTO", description: "Portrait" }, 0).conflict).toBeNull()
+    // Editing a Video edit that has files, or re-sending its own type, is fine.
+    expect(requestDetailsPatch(video, { type: "VIDEO", videoHeadline: "New" }, 2).conflict).toBeNull()
+    expect(requestDetailsPatch(video, { videoHeadline: "New" }, 2).conflict).toBeNull()
+  })
+
+  it("counts files as footage on the merged row", () => {
+    expect(requestDetailsPatch(video, { footageUrl: null }, 1).problems).toEqual([])
+  })
+})
+
+// ─── Footage permissions (docs/video-edit-requests.md §5, decisions 5 and 14) ──
+
+describe("footage permissions", () => {
+  const REQUESTER = "person-requester"
+  const EDITOR = "person-editor"
+  const ASSIGNEE = "person-assignee"
+  const UPLOADER = "person-uploader"
+  const BYSTANDER = "person-bystander"
+  const ELEVATED = ["ADMIN", "LEADERSHIP", "MANAGING_PRODUCER", "SUPERVISOR"]
+  const OPEN = ["REQUESTED", "ASSIGNED", "IN_PROGRESS"]
+  const TERMINAL = ["DELIVERED", "DECLINED", "CANCELED"]
+  const REQUEST = VISUAL_STATUSES.filter((s) => s !== "PLANNED")
+
+  const producer = (personId: string | null): VisualActor => ({ role: "PRODUCER", personId })
+  const request = (status: string, over: Partial<VisualPermissionTarget> = {}): VisualPermissionTarget => ({
+    status,
+    type: "VIDEO",
+    requestedById: REQUESTER,
+    editorId: EDITOR,
+    personId: status === "REQUESTED" ? null : ASSIGNEE,
+    footageDeleteAfter: null,
+    footageDeletedAt: null,
+    ...over,
+  })
+  const file = (over: Partial<FootageFileTarget> = {}): FootageFileTarget => ({
+    uploadedById: UPLOADER,
+    status: "COMPLETE",
+    deletedAt: null,
+    ...over,
+  })
+
+  describe("upload", () => {
+    it("lets the requester, editor, assignee and elevated roles upload to an open Video edit", () => {
+      for (const status of OPEN) {
+        const v = request(status, { personId: ASSIGNEE })
+        for (const who of [REQUESTER, EDITOR, ASSIGNEE]) {
+          expect(canActOnVisual(producer(who), v, "upload"), `${who} ${status}`).toBe(true)
+        }
+        for (const role of ELEVATED) {
+          expect(canActOnVisual({ role, personId: BYSTANDER }, v, "upload"), `${role} ${status}`).toBe(true)
+        }
+      }
+    })
+
+    it("refuses another producer, a VIEWER and an unlinked account", () => {
+      const v = request("ASSIGNED")
+      expect(canActOnVisual(producer(BYSTANDER), v, "upload")).toBe(false)
+      expect(canActOnVisual({ role: "VIEWER", personId: REQUESTER }, v, "upload")).toBe(false)
+      expect(canActOnVisual(producer(null), v, "upload")).toBe(false)
+      // An unlinked account doesn't match a request whose editor is unset.
+      expect(canActOnVisual(producer(null), request("ASSIGNED", { editorId: null }), "upload")).toBe(false)
+    })
+
+    it("refuses once the request is finished, and on PLANNED credits", () => {
+      for (const status of [...TERMINAL, "PLANNED"]) {
+        expect(canActOnVisual({ role: "ADMIN", personId: REQUESTER }, request(status), "upload"), status).toBe(false)
+      }
+    })
+
+    it("is Video edit only: Photo, Graphic, Map and an unknown type are refused (decision 3)", () => {
+      for (const type of ["PHOTO", "GRAPHIC", "MAP", undefined]) {
+        expect(canActOnVisual({ role: "ADMIN", personId: REQUESTER }, request("ASSIGNED", { type }), "upload"), String(type)).toBe(false)
+      }
+    })
+
+    it("treats a target with no editorId as having no editor", () => {
+      const v = request("ASSIGNED")
+      delete v.editorId
+      expect(canActOnVisual(producer(EDITOR), v, "upload")).toBe(false)
+    })
+  })
+
+  describe("downloadFootage (decision 5)", () => {
+    it("allows the requester, editor, assignee and elevated roles, in every request status", () => {
+      for (const status of REQUEST) {
+        const v = request(status, { personId: ASSIGNEE })
+        for (const who of [REQUESTER, EDITOR, ASSIGNEE]) {
+          expect(canActOnVisual(producer(who), v, "downloadFootage"), `${who} ${status} all`).toBe(true)
+          expect(canActOnVisual(producer(who), v, "downloadFootage", file()), `${who} ${status} one`).toBe(true)
+        }
+        for (const role of ELEVATED) {
+          expect(canActOnVisual({ role, personId: null }, v, "downloadFootage", file()), `${role} ${status}`).toBe(true)
+        }
+      }
+    })
+
+    it("refuses another producer (even the uploader), a VIEWER and an unlinked account", () => {
+      const v = request("IN_PROGRESS")
+      expect(canActOnVisual(producer(BYSTANDER), v, "downloadFootage", file())).toBe(false)
+      expect(canActOnVisual(producer(UPLOADER), v, "downloadFootage", file())).toBe(false)
+      expect(canActOnVisual({ role: "VIEWER", personId: REQUESTER }, v, "downloadFootage", file())).toBe(false)
+      expect(canActOnVisual(producer(null), v, "downloadFootage", file())).toBe(false)
+    })
+
+    it("refuses a deleted file for everyone, and everything once the footage is purged", () => {
+      const admin: VisualActor = { role: "ADMIN", personId: REQUESTER }
+      expect(canActOnVisual(admin, request("DELIVERED"), "downloadFootage", file({ deletedAt: new Date() }))).toBe(false)
+      const purged = request("DELIVERED", { footageDeletedAt: new Date() })
+      expect(canActOnVisual(admin, purged, "downloadFootage")).toBe(false)
+      expect(canActOnVisual(admin, purged, "downloadFootage", file())).toBe(false)
+    })
+
+    it("refuses a file that's still uploading", () => {
+      expect(canActOnVisual(producer(REQUESTER), request("ASSIGNED"), "downloadFootage", file({ status: "UPLOADING" }))).toBe(false)
+    })
+  })
+
+  describe("deleteFile (decision 14)", () => {
+    it("lets the uploader, the assignee and elevated roles delete, while the request is open", () => {
+      for (const status of OPEN) {
+        const v = request(status, { personId: ASSIGNEE })
+        expect(canActOnVisual(producer(UPLOADER), v, "deleteFile", file()), `uploader ${status}`).toBe(true)
+        expect(canActOnVisual(producer(ASSIGNEE), v, "deleteFile", file()), `assignee ${status}`).toBe(true)
+        for (const role of ELEVATED) {
+          expect(canActOnVisual({ role, personId: BYSTANDER }, v, "deleteFile", file()), `${role} ${status}`).toBe(true)
+        }
+      }
+    })
+
+    it("refuses the requester and editor for someone else's file, and anyone else", () => {
+      const v = request("ASSIGNED")
+      expect(canActOnVisual(producer(REQUESTER), v, "deleteFile", file())).toBe(false)
+      expect(canActOnVisual(producer(EDITOR), v, "deleteFile", file())).toBe(false)
+      expect(canActOnVisual(producer(BYSTANDER), v, "deleteFile", file())).toBe(false)
+      expect(canActOnVisual({ role: "VIEWER", personId: UPLOADER }, v, "deleteFile", file())).toBe(false)
+      // The requester may delete a file they uploaded themselves.
+      expect(canActOnVisual(producer(REQUESTER), v, "deleteFile", file({ uploadedById: REQUESTER }))).toBe(true)
+    })
+
+    it("doesn't match an unlinked account to a file whose uploader is gone", () => {
+      expect(canActOnVisual(producer(null), request("ASSIGNED"), "deleteFile", file({ uploadedById: null }))).toBe(false)
+    })
+
+    it("without a file, only the assignee and elevated roles qualify", () => {
+      const v = request("ASSIGNED")
+      expect(canActOnVisual(producer(UPLOADER), v, "deleteFile")).toBe(false)
+      expect(canActOnVisual(producer(ASSIGNEE), v, "deleteFile")).toBe(true)
+    })
+
+    it("is locked once the request is finished, and for an already deleted file", () => {
+      for (const status of TERMINAL) {
+        expect(canActOnVisual({ role: "ADMIN", personId: UPLOADER }, request(status), "deleteFile", file()), status).toBe(false)
+      }
+      expect(canActOnVisual({ role: "ADMIN", personId: null }, request("ASSIGNED"), "deleteFile", file({ deletedAt: new Date() }))).toBe(false)
+    })
+  })
+
+  describe("extendFootage", () => {
+    const closed = (status: string, over: Partial<VisualPermissionTarget> = {}) =>
+      request(status, { personId: ASSIGNEE, footageDeleteAfter: new Date("2027-02-21T08:00:00Z"), ...over })
+
+    it("lets the assignee and elevated roles extend a closed request's footage", () => {
+      for (const status of TERMINAL) {
+        expect(canActOnVisual(producer(ASSIGNEE), closed(status), "extendFootage"), `assignee ${status}`).toBe(true)
+        for (const role of ELEVATED) {
+          expect(canActOnVisual({ role, personId: null }, closed(status), "extendFootage"), `${role} ${status}`).toBe(true)
+        }
+      }
+    })
+
+    it("refuses the requester, editor and anyone else", () => {
+      for (const who of [REQUESTER, EDITOR, UPLOADER, BYSTANDER]) {
+        expect(canActOnVisual(producer(who), closed("DELIVERED"), "extendFootage"), who).toBe(false)
+      }
+      expect(canActOnVisual({ role: "VIEWER", personId: ASSIGNEE }, closed("DELIVERED"), "extendFootage")).toBe(false)
+    })
+
+    it("needs a delete date, footage not yet deleted, and a finished request", () => {
+      const admin: VisualActor = { role: "ADMIN", personId: null }
+      expect(canActOnVisual(admin, closed("DELIVERED", { footageDeleteAfter: null }), "extendFootage")).toBe(false)
+      expect(canActOnVisual(admin, closed("DELIVERED", { footageDeletedAt: new Date() }), "extendFootage")).toBe(false)
+      for (const status of OPEN) expect(canActOnVisual(admin, closed(status), "extendFootage"), status).toBe(false)
+    })
+
+    it("accepts dates as ISO strings, as an API response carries them", () => {
+      const v = closed("DELIVERED", { footageDeleteAfter: "2027-02-21T08:00:00.000Z" })
+      expect(canActOnVisual(producer(ASSIGNEE), v, "extendFootage")).toBe(true)
+    })
   })
 })
