@@ -370,7 +370,8 @@ export function formatBudgetLineCopy(story: StoryListItem): string {
   const parts: string[] = [];
 
   const slug = story.slug.replace(/-/g, " ");
-  const budgetLine = (story.budgetLine ?? "").trim().replace(/\.+$/, "");
+  // Keep the typed ending, but collapse an accidental ".." (an ellipsis stays).
+  const budgetLine = (story.budgetLine ?? "").trim().replace(/(^|[^.])\.\.$/, "$1.");
   parts.push(`${slug}: ${budgetLine}`.trimEnd());
 
   if (story.wordCount) {

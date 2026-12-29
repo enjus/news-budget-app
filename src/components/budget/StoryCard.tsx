@@ -2,6 +2,7 @@
 
 import { useState } from "react"
 import Link from "next/link"
+import { toast } from "sonner"
 import { Sparkles, Camera, BarChart2, Map, ExternalLink, Video, FileText, Check, Clipboard, MessageSquare } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { cn, surname, displayName, ROLE_ABBREV, PERSON_ROLE_LABELS, formatTime, formatOnlinePubShort, formatBudgetLineCopy } from "@/lib/utils"
@@ -148,13 +149,17 @@ export function StoryCard({
   // selecting or dragging — a nested link would steal that click.
   const chipLinks = !selectMode && !isDragging
 
-  function handleCopy(e: React.MouseEvent) {
+  async function handleCopy(e: React.MouseEvent) {
     e.preventDefault()
     e.stopPropagation()
-    navigator.clipboard.writeText(formatBudgetLineCopy(story)).then(() => {
+    try {
+      // navigator.clipboard is undefined outside a secure context, hence try/catch.
+      await navigator.clipboard.writeText(formatBudgetLineCopy(story))
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
-    })
+    } catch {
+      toast.error("Couldn't copy the budget line")
+    }
   }
   // Declined/canceled requests don't count as coverage; requested ones do (it's planned).
   const liveVisuals = story.visuals.filter((v) => isActiveStatus(v.status))
@@ -225,9 +230,11 @@ export function StoryCard({
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <button
+                type="button"
                 onClick={handleCopy}
-                className="opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground/50 hover:text-muted-foreground"
+                className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity text-muted-foreground/50 hover:text-muted-foreground"
                 title="Copy budget line"
+                aria-label="Copy budget line"
               >
                 {copied
                   ? <Check className={cn("text-emerald-500", s.actionIcon)} />
