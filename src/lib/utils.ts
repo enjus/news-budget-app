@@ -355,10 +355,13 @@ export function surname(name: string): string {
   return displayName(parts[parts.length - 1]);
 }
 
+/** The parts of a story that the copied budget line uses. */
+export type BudgetLineCopySource = Pick<StoryListItem, "slug" | "budgetLine" | "wordCount" | "assignments" | "visuals">;
+
 // Sentence-ending punctuation, optionally inside closing quotes or brackets: `."`, `?`, `!)`.
 const ENDS_SENTENCE = /[.?!…]["'”’)\]]*$/;
 
-/** Build a copy-paste budget line string for a story card.
+/** Build a copy-paste budget line string for a story.
  *  Format: "Slug: Budget line. 1,200 words. Photos by Smith. Jones & Williams/Martinez"
  *  - Reporters listed first, joined by " & "
  *  - Editor surname follows "/" with no extra label
@@ -366,7 +369,7 @@ const ENDS_SENTENCE = /[.?!…]["'”’)\]]*$/;
  *    that count as credits (planned or delivered — not merely requested)
  *  - Word count and photo credit omitted when absent
  *  - Parts are joined by ". ", or just a space when a part already ends a sentence */
-export function formatBudgetLineCopy(story: StoryListItem): string {
+export function formatBudgetLineCopy(story: BudgetLineCopySource): string {
   const parts: string[] = [];
 
   const slug = story.slug.replace(/-/g, " ");
