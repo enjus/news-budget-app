@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { makeRequestVisualSchema } from "@/lib/validations";
 import { uploadSettings } from "@/lib/visual-uploads-server";
+import { footageSummary } from "@/lib/visual-uploads";
 import { canCreateContent } from "@/lib/utils";
 import { checkReadLimit, checkWriteLimit, requireJSON } from "@/lib/api-helpers";
 import { canBeRequestEditor, visualRequestCreateData } from "@/lib/visual-requests";
@@ -138,7 +139,10 @@ export async function POST(request: NextRequest) {
     });
 
     // Fire-and-forget, like the story route: the request stands whether or not the desk hears.
-    notifyVisualDesk(visual).catch((error) => console.error("Visual request desk email failed:", error));
+    // Sent at filing, not after uploads (decision 6); queued files make it say footage is on its way.
+    notifyVisualDesk({ ...visual, footage: footageSummary([], result.data.filesQueued === true) }).catch((error) =>
+      console.error("Visual request desk email failed:", error)
+    );
 
     return NextResponse.json(visual, { status: 201 });
   } catch (error) {

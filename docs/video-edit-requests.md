@@ -1,6 +1,6 @@
 # Video edit requests and footage uploads
 
-Source: Teresa (video editor) and Elliot, Dec 7–10. Builds on [`visual-requests-slice-3.md`](visual-requests-slice-3.md). Replaces the video team's SharePoint intake list. Status: approved Dec 22 (decisions recorded in §12). PR A (stages 1–4) merged and deployed. PR B (uploads): stage 5 (schema, pure core, permissions) approved Dec 29; stage 6 (server routes) in progress.
+Source: Teresa (video editor) and Elliot, Dec 7–10. Builds on [`visual-requests-slice-3.md`](visual-requests-slice-3.md). Replaces the video team's SharePoint intake list. Status: approved Dec 22 (decisions recorded in §12). PR A (stages 1–4) merged and deployed. PR B (uploads): stages 5–6 (schema, pure core, permissions, server routes) merged and deployed with uploads off; the stage 6b App Proxy smoke test passed in production Dec 29 (§11); stage 7 (upload UI) built, in review.
 
 ## Goal
 
@@ -408,10 +408,21 @@ Each stage ends with `npx tsc --noEmit`, `npm test`, `npm run lint` and `npm run
   - **The script:** `scripts/tus-smoke-test.mjs`. It uploads a test file through the App Proxy URL with tus, printing each chunk's time and status, can cut the upload off and resume it, and downloads the file back to compare SHA-256 hashes. Production has Microsoft pre-authentication in front, so a script can't sign in: it borrows a signed-in browser's cookies, passed in an environment variable (`SMOKE_COOKIE_HEADER`), never a password or a command-line argument.
   - **The steps, the cookie instructions and the questions for Luke** are in §11, "PR B, stage 6b: App Proxy smoke test".
   - Review point: the chunk timings and Luke's answers. Stage 7 starts only after this.
+  - **Result (Dec 29): passed in production.** A 645 MB file in 16 MiB chunks: 34 PATCHes, the slowest 9.3 s. Interrupted at 80 MiB and resumed from the server's offset; the download's SHA-256 matched. No Apache changes were needed. Details in §11.
 - **Stage 7: upload UI.**
   - The Footage section on the request page (upload, progress, resume, list, download, Download all, delete).
   - The filing form's queued uploads, the incomplete-upload message, the email uploads line.
   - Review point: the full flow in a browser, including reload-and-resume.
+  - **As built (Dec 29, in review):**
+    - `availableVisualActions` gains `upload` and `downloadAll`, on Video edit requests only. Per-file Download and Delete come from a pure `footageFileActions()`. Download all shows with two or more finished files.
+    - `GET /api/visuals/[id]` returns `files` (deleted rows included) and the retention dates. An unfinished file also reports `receivedBytes` and `lastProgressAt`, read from the partial file on disk.
+    - The resume fingerprint (`uploadFingerprint()`) includes the request id, so the same clip added to two requests isn't continued from the other request's upload.
+    - "Some footage didn't finish uploading. Add the same files here to resume." is shown only to the uploader (only they can resume), for uploads not running in this tab that haven't moved for 2 minutes (`stalledOwnUploads()`), so an upload still going in another tab isn't called stopped.
+    - Retries (`shouldRetryUpload()`): dropped connections (even when the browser reports offline), server errors, 423 and 429, for about 5 minutes. Not 503, 507 or other 4xx. A PATCH 409 (offset mismatch) is retried unless the request has finished.
+    - Filing form: picked files are checked against the limits at once (`checkPickedFiles()`), filed with `filesQueued`, then uploaded in the form. When all finish, the form carries on as before: the standalone form opens the request page, and the story form closes on the story page. If any file fails or is canceled, the form stops with "Go to the request page".
+    - The uploads line in emails counts finished files only (`footageSummary()`).
+    - "Edit details" now passes the request's file count to the form, so a request whose only footage is uploads can be edited without a folder link.
+    - Someone else's stuck unfinished upload can't be removed from the page: tus termination is uploader-only and file DELETE is finished-only. The stage 8 cron clears it after 7 days.
 - **Stage 8: retention and go-live.**
   - The cron steps (warn, purge, stale, orphans), the extend endpoint and button, the dates on the page, the warning email, the story-delete unplacing.
   - Docs: CLAUDE.md, `.env.example`, `email-notifications-setup.md`, deploy notes.
@@ -483,6 +494,8 @@ Checks that 16 MiB chunks get through App Proxy and Apache, that a cut-off uploa
 - The App Proxy application's backend timeout setting: "Default" (85 s) or "Long" (180 s).
 
 Stage 7 starts only after the chunk timings and these answers are reviewed.
+
+**Result, Dec 29: passed.** Run in production through App Proxy with a 645 MB file in 16 MiB chunks (the default `VISUAL_UPLOAD_CHUNK_MB`): 34 PATCHes, the slowest 9.3 s, far inside App Proxy's 85-second default backend timeout. The upload was cut off at 80 MiB, resumed from the server's offset with `--resume`, and finished; the downloaded file's SHA-256 matched the original. No Apache changes were needed (no `LimitRequestBody`, timeout or buffering change), and the chunk size stays at 16 MiB.
 
 ## 12. Decisions (confirmed Dec 22)
 

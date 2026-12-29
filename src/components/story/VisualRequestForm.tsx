@@ -1,6 +1,7 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
+import { useRouter } from "next/navigation"
 import { useSession } from "next-auth/react"
 import { toast } from "sonner"
 import { Plus, Send, X } from "lucide-react"
@@ -12,6 +13,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { PersonSelect } from "@/components/people/PersonSelect"
 import { apiPath } from "@/lib/api-path"
 import { useUnsavedChangesWarning } from "@/lib/hooks/useUnsavedChangesWarning"
+import { useUploadConfig } from "@/lib/hooks/useUploadConfig"
+import { useFootageUploads } from "@/lib/hooks/useFootageUploads"
+import { checkPickedFiles, formatBytes } from "@/lib/visual-uploads"
+import { FootageDropZone, UploadProgressRow, uploadLimitsText } from "@/components/visuals/FootageUploadParts"
 import {
   VISUAL_LINKS_MAX,
   parseVisualLinks,
@@ -70,8 +75,12 @@ interface VisualRequestFormProps {
   defaultDeadline?: string | null
   /** Prefills the Editor picker: the story's EDITOR assignment (defaultRequestEditorId). Ignored when `editing`. */
   defaultEditorId?: string | null
-  /** Edit an existing request instead of filing one: PATCHes /api/visuals/[id] with every field. */
-  editing?: { id: string; initial: EditableRequestFields }
+  /**
+   * Edit an existing request instead of filing one: PATCHes /api/visuals/[id]
+   * with every field. `fileCount` is its uploaded files not deleted, which
+   * count as footage (the server counts them the same way).
+   */
+  editing?: { id: string; initial: EditableRequestFields; fileCount?: number }
   /** Called after a successful save, with the request the server returned. */
   onSubmitted: (visual: { id: string }) => void
   onCancel: () => void
@@ -141,6 +150,20 @@ export function VisualRequestForm({
   const [attempted, setAttempted] = useState(false)
   const isVideo = type === "VIDEO"
 
+  // Footage picked on the filing form (docs/video-edit-requests.md §6): kept
+  // here until "Request visual", then uploaded to the new request before
+  // leaving the form. Only while uploads are on, and never when editing (the
+  // request page has its own Footage section).
+  const router = useRouter()
+  const { config: uploadConfig } = useUploadConfig(isVideo && !editing)
+  const canQueue = isVideo && !editing && uploadConfig?.enabled === true
+  const [queued, setQueued] = useState<File[]>([])
+  const [refused, setRefused] = useState<{ name: string; error: string }[]>([])
+  // Set once the request is filed and its footage is uploading from here.
+  const [filedId, setFiledId] = useState<string | null>(null)
+  const uploads = useFootageUploads({ chunkBytes: uploadConfig?.chunkBytes ?? 16 * 1024 * 1024 })
+  const filesQueued = canQueue && queued.length > 0
+
   // Same checks the server runs (requestVisualSchema, via parseVisualLinks);
   // the inline errors just save a round trip. Errors are keyed by row position.
   const links = parseVisualLinks(linkRows.map((r) => r.value))
@@ -149,15 +172,26 @@ export function VisualRequestForm({
   const listError = !links.ok ? links.errors.find((e) => e.index === null)?.message : undefined
   const hasDescription = description.trim() !== ""
   // The server's request rules (videoEditProblems), run here for inline errors.
-  // No uploads yet, so footage means a folder link or the online link.
-  const problems = videoEditProblems({ type, description, ...videoEditBody(video), fileCount: 0 })
+  // Footage: a folder link, the online link, or files (uploaded, or queued here).
+  const problems = videoEditProblems({
+    type,
+    description,
+    ...videoEditBody(video),
+    fileCount: editing?.fileCount ?? 0,
+    filesQueued,
+  })
   const problemByField = new Map<VideoEditField, string>()
   for (const p of problems) if (!problemByField.has(p.field)) problemByField.set(p.field, p.message)
   const shownProblems = attempted ? problemByField : new Map<VideoEditField, string>()
   // A missing description keeps the button disabled, as before; a Video edit's
   // many required fields are reported on the first try instead.
   const canSubmit =
-    sessionStatus === "authenticated" && !unlinked && (isVideo || hasDescription) && links.ok && !submitting
+    sessionStatus === "authenticated" &&
+    !unlinked &&
+    (isVideo || hasDescription) &&
+    links.ok &&
+    !submitting &&
+    filedId === null
 
   function setLink(index: number, value: string) {
     setLinkRows((rows) => rows.map((r, i) => (i === index ? { ...r, value } : r)))
@@ -183,7 +217,8 @@ export function VisualRequestForm({
       )) ||
     eventDateTime !== null ||
     deadline !== null ||
-    editorId !== null
+    editorId !== null ||
+    queued.length > 0
   useUnsavedChangesWarning(standalone && dirty && !saved, "Leave this page? Your visual request hasn't been filed yet.")
 
   async function handleSubmit() {
@@ -228,6 +263,8 @@ export function VisualRequestForm({
         if (notes.trim()) body.notes = notes.trim()
         if (links.value.length > 0) body.links = links.value
         if (editorId) body.editorId = editorId
+        // The desk email then says footage is on its way (decision 6).
+        if (filesQueued) body.filesQueued = true
         res = await fetch(apiPath(standalone ? "/api/visuals" : `/api/stories/${storyId}/visuals`), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -244,6 +281,13 @@ export function VisualRequestForm({
       }
       const json = await res.json().catch(() => ({}))
       setSaved(true)
+      if (filesQueued && json?.id) {
+        // Filed: now upload the footage to it, here, before leaving the form.
+        toast.success("Visual requested. Uploading footage…")
+        setFiledId(json.id)
+        uploads.add(json.id, queued)
+        return
+      }
       toast.success(editing ? "Request updated" : "Visual requested")
       onSubmitted({ id: json?.id ?? editing?.id ?? "" })
     } catch (err: unknown) {
@@ -252,6 +296,35 @@ export function VisualRequestForm({
       setSubmitting(false)
     }
   }
+
+  function queueFiles(picked: File[]) {
+    if (!uploadConfig) return
+    const same = (a: File, b: File) => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified
+    const fresh = picked.filter((f) => !queued.some((q) => same(q, f)))
+    const checks = checkPickedFiles(
+      fresh.map((f) => ({ name: f.name, size: f.size })),
+      { count: queued.length, bytes: queued.reduce((sum, f) => sum + f.size, 0) },
+      uploadConfig,
+    )
+    setRefused(fresh.flatMap((f, i) => (checks[i].ok ? [] : [{ name: f.name, error: (checks[i] as { error: string }).error }])))
+    setQueued((list) => [...list, ...fresh.filter((_, i) => checks[i].ok)])
+  }
+
+  // Once every queued file has finished (or stopped), leave the form: on to
+  // the request as usual if all went up, or to the request page, where its
+  // "didn't finish" notice explains how to resume, if any didn't.
+  const uploadItems = uploads.items.filter((i) => i.visualId === filedId)
+  const uploadsOver = filedId !== null && uploadItems.length > 0 && !uploads.active
+  const allUploaded = uploadsOver && uploadItems.every((i) => i.status === "done")
+  // onSubmitted is usually an inline function, so the effect re-runs with each
+  // render: the ref makes sure the form is left once.
+  const left = useRef(false)
+  useEffect(() => {
+    if (!allUploaded || !filedId || left.current) return
+    left.current = true
+    toast.success("Footage uploaded")
+    onSubmitted({ id: filedId })
+  }, [allUploaded, filedId, onSubmitted])
 
   return (
     <div className="space-y-3 rounded-lg border border-dashed p-3">
@@ -334,6 +407,50 @@ export function VisualRequestForm({
           value={video}
           onChange={(patch) => setVideo((v) => ({ ...v, ...patch }))}
           errors={shownProblems}
+          footageUpload={
+            canQueue && uploadConfig && filedId === null ? (
+              <div className="space-y-1.5">
+                <p className="text-sm font-medium leading-none">Upload footage</p>
+                <FootageDropZone onFiles={queueFiles} disabled={submitting}>
+                  <p className="text-xs text-muted-foreground">
+                    Uploaded after you file the request; keep this page open until it&apos;s done.{" "}
+                    {uploadLimitsText(uploadConfig)} Keep your originals until the request is delivered.
+                  </p>
+                </FootageDropZone>
+                {refused.length > 0 && (
+                  <ul role="alert" className="space-y-0.5 text-xs text-destructive">
+                    {refused.map((r, i) => (
+                      <li key={`${r.name}-${i}`}>
+                        {r.name}: {r.error}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {queued.length > 0 && (
+                  <ul className="divide-y rounded-md border px-3 text-sm" aria-label="Footage to upload">
+                    {queued.map((file, i) => (
+                      <li key={`${file.name}-${file.size}-${file.lastModified}`} className="flex items-center gap-2 py-1.5">
+                        <span className="min-w-0 flex-1 truncate" title={file.name}>
+                          {file.name}
+                        </span>
+                        <span className="text-xs text-muted-foreground">{formatBytes(file.size)}</span>
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          onClick={() => setQueued((list) => list.filter((_, j) => j !== i))}
+                          aria-label={`Remove ${file.name}`}
+                          disabled={submitting}
+                        >
+                          <X className="size-3" />
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ) : null
+          }
         />
       )}
 
@@ -446,7 +563,32 @@ export function VisualRequestForm({
         )}
       </fieldset>
 
-      <div className="flex items-center gap-2">
+      {filedId !== null && (
+        <div className="space-y-2 rounded-md border bg-muted/20 p-3" aria-live="polite">
+          <p className="text-sm font-medium">
+            {uploadsOver
+              ? allUploaded
+                ? "Footage uploaded."
+                : "Your request is filed, but some footage didn't upload."
+              : "Your request is filed. Uploading footage: keep this page open until it's done."}
+          </p>
+          <ul className="divide-y rounded-md border bg-background px-3">
+            {uploadItems.map((item) => (
+              <UploadProgressRow key={item.key} item={item} onCancel={() => uploads.cancel(item.key)} />
+            ))}
+          </ul>
+          {uploadsOver && !allUploaded && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-xs text-muted-foreground">Add the missing files on the request page to finish.</p>
+              <Button type="button" size="sm" onClick={() => router.push(`/requests/${filedId}`)}>
+                Go to the request page
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className={filedId !== null ? "hidden" : "flex items-center gap-2"}>
         <Button type="button" size="sm" onClick={handleSubmit} disabled={!canSubmit}>
           {!editing && <Send className="size-4" />}
           {editing ? (submitting ? "Saving..." : "Save changes") : submitting ? "Requesting..." : "Request visual"}

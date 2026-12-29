@@ -16,6 +16,7 @@ import {
   type VideoEditFields,
 } from "@/lib/visual-requests"
 import { visualTypeLabel } from "@/lib/visual-types"
+import { footageLine, type FootageSummary } from "@/lib/visual-uploads"
 
 // Desk routing (recipient resolution and list validation) has no mail
 // dependency, so the admin page can use it in the browser. Re-exported here so
@@ -56,6 +57,8 @@ export interface VisualRequestEmailInput extends VideoEditFields {
   requestedBy: { name: string } | null
   /** The request's editor, shown as a row when set. */
   editor?: { name: string } | null
+  /** Uploaded footage (footageSummary()), shown as a row on a Video edit. At filing, only whether files are queued. */
+  footage?: FootageSummary | null
 }
 
 /** The request label: every email here is about a request, so VIDEO is "Video edit" (docs/video-edit-requests.md §1). */
@@ -137,7 +140,7 @@ const yesNo = (v: boolean | null | undefined) => (v === null || v === undefined 
  * before the fields existed. Used by the desk, assignee, Notify on assignment,
  * requester and editor emails; never the previous assignee's.
  */
-export function videoEditRows(v: { type: string } & VideoEditFields): Row[] {
+export function videoEditRows(v: { type: string; footage?: FootageSummary | null } & VideoEditFields): Row[] {
   if (v.type !== "VIDEO") return []
   const notShot = v.videoShotByRequester === false
   const shotBy =
@@ -155,12 +158,19 @@ export function videoEditRows(v: { type: string } & VideoEditFields): Row[] {
     row("Publish with story", yesNo(v.videoWithStory)),
     row("Evergreen", yesNo(v.videoEvergreen)),
     linkRow("Footage folder", v.footageUrl),
+    footageRow(v.footage),
   ].filter((r): r is Row => r !== null)
+}
+
+/** "Uploaded footage: 3 files, 12.4 GB" or "Footage: being uploaded to the request page" (footageLine()). */
+function footageRow(summary: FootageSummary | null | undefined): Row | null {
+  const line = footageLine(summary)
+  return line ? row(line.label, line.text) : null
 }
 
 type RequestDetails = Pick<
   VisualRequestEmailInput,
-  "type" | "priority" | "description" | "eventDateTime" | "location" | "deadline" | "notes" | "links" | "dataUrl"
+  "type" | "priority" | "description" | "eventDateTime" | "location" | "deadline" | "notes" | "links" | "dataUrl" | "footage"
 > &
   VideoEditFields
 
@@ -424,6 +434,8 @@ export interface RequesterNoticeInput extends VideoEditFields {
   actorName: string
   /** Named in the editor's email, which isn't about their own request. */
   requestedBy?: { name: string } | null
+  /** Uploaded footage (footageSummary()), a row on a Video edit. */
+  footage?: FootageSummary | null
 }
 
 /**

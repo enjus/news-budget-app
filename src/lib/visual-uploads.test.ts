@@ -35,6 +35,18 @@ import {
   type FootageRetentionRow,
   parseRange,
   footageEtag,
+  footageSummary,
+  footageLine,
+  checkPickedFiles,
+  uploadFingerprint,
+  shouldRetryUpload,
+  UPLOAD_FINISHED_MESSAGE,
+  uploadErrorMessage,
+  nextSpeed,
+  formatSpeed,
+  formatTimeLeft,
+  stalledOwnUploads,
+  UPLOAD_IDLE_MS,
 } from "./visual-uploads"
 
 // Real Prisma cuid()s, from the local database.
@@ -520,5 +532,181 @@ describe("parseRange", () => {
     expect(parseRange("bytes=0-9", size, { ifRange: etag, etag })).toEqual({ kind: "partial", start: 0, end: 9 })
     expect(parseRange("bytes=0-9", size, { ifRange: '"other"', etag })).toEqual({ kind: "full" })
     expect(parseRange("bytes=0-9", size, { ifRange: "Wed, 21 Oct 2015 07:28:00 GMT", etag })).toEqual({ kind: "full" })
+  })
+})
+
+describe("footageSummary and footageLine", () => {
+  const done = (size: number, extra = {}) => ({ status: "COMPLETE", size, deletedAt: null, ...extra })
+  const uploading = (size: number) => ({ status: "UPLOADING", size, deletedAt: null })
+
+  it("counts finished files and their size", () => {
+    const s = footageSummary([done(5 * GIB), done(7.4 * GIB), uploading(GIB)])
+    expect(s).toEqual({ files: 2, bytes: 12.4 * GIB, uploading: true })
+    expect(footageLine(s)).toEqual({ label: "Uploaded footage", text: "2 files, 12.4 GB" })
+  })
+
+  it("says one file in the singular and reads BigInt sizes", () => {
+    expect(footageLine(footageSummary([{ status: "COMPLETE", size: BigInt(3 * MIB), deletedAt: null }]))).toEqual({
+      label: "Uploaded footage",
+      text: "1 file, 3 MB",
+    })
+  })
+
+  it("says the footage is on its way when queued at filing or still uploading, with none finished", () => {
+    const line = { label: "Footage", text: "being uploaded to the request page" }
+    expect(footageLine(footageSummary([], true))).toEqual(line)
+    expect(footageLine(footageSummary([uploading(GIB)]))).toEqual(line)
+  })
+
+  it("says nothing with no files, none coming, or all deleted", () => {
+    expect(footageSummary([])).toBeNull()
+    expect(footageSummary([done(GIB, { deletedAt: "2027-02-21T08:00:00.000Z" })])).toBeNull()
+    expect(footageLine(null)).toBeNull()
+    expect(footageLine(undefined)).toBeNull()
+  })
+})
+
+describe("checkPickedFiles", () => {
+  const limits = { maxFileBytes: 5 * GIB, maxRequestBytes: 20 * GIB, maxFiles: 3 }
+  const none = { count: 0, bytes: 0 }
+
+  it("accepts files within the limits", () => {
+    expect(checkPickedFiles([{ name: "a.mov", size: GIB }, { name: "b.mov", size: 5 * GIB }], none, limits)).toEqual([
+      { ok: true },
+      { ok: true },
+    ])
+  })
+
+  it("refuses an empty or oversized file with the server's message, and keeps checking the rest", () => {
+    const r = checkPickedFiles([{ name: "empty", size: 0 }, { name: "big.mov", size: 6 * GIB }, { name: "ok.mov", size: GIB }], none, limits)
+    expect(r[0]).toEqual({ ok: false, error: "That file is empty" })
+    expect(r[1]).toEqual({ ok: false, error: "That file is 6 GB. Files can be up to 5 GB each." })
+    expect(r[2]).toEqual({ ok: true })
+  })
+
+  it("counts accepted files toward the file limit, and refused ones not", () => {
+    const r = checkPickedFiles(
+      [{ name: "a", size: 1 }, { name: "big", size: 6 * GIB }, { name: "b", size: 1 }, { name: "c", size: 1 }],
+      { count: 1, bytes: 0 },
+      limits,
+    )
+    expect(r.map((x) => x.ok)).toEqual([true, false, true, false])
+    expect(r[3]).toEqual({ ok: false, error: "A request can have up to 3 files" })
+  })
+
+  it("counts the request's existing files and bytes toward its total", () => {
+    const r = checkPickedFiles([{ name: "a", size: 4 * GIB }, { name: "b", size: GIB }], { count: 0, bytes: 16 * GIB }, limits)
+    expect(r[0]).toEqual({ ok: true })
+    expect(r[1].ok).toBe(false)
+    if (!r[1].ok) expect(r[1].error).toMatch(/up to 20 GB of footage, and this one has 0 bytes left/)
+  })
+})
+
+describe("uploadFingerprint", () => {
+  const file = { name: "clip.mov", size: 123, type: "video/quicktime", lastModified: 1700000000000 }
+
+  it("differs per request, so the same clip on another request starts fresh", () => {
+    expect(uploadFingerprint(VISUAL, file)).not.toBe(uploadFingerprint("cmvu1hnto0003lflg1245lsmk", file))
+  })
+
+  it("is stable for the same file and request, and changes with the file", () => {
+    expect(uploadFingerprint(VISUAL, { ...file })).toBe(uploadFingerprint(VISUAL, file))
+    expect(uploadFingerprint(VISUAL, { ...file, size: 124 })).not.toBe(uploadFingerprint(VISUAL, file))
+    expect(uploadFingerprint(VISUAL, { ...file, lastModified: 1 })).not.toBe(uploadFingerprint(VISUAL, file))
+  })
+})
+
+describe("shouldRetryUpload", () => {
+  const r = (status: number, method = "PATCH", body = "") => shouldRetryUpload({ status, method, body })
+
+  it("retries a dropped connection, server errors, locks and rate limits", () => {
+    expect(r(0)).toBe(true)
+    expect(r(500)).toBe(true)
+    expect(r(502, "POST")).toBe(true)
+    expect(r(423)).toBe(true)
+    expect(r(429, "POST")).toBe(true)
+  })
+
+  it("doesn't retry uploads switched off, a full drive, or a refusal", () => {
+    expect(r(503)).toBe(false)
+    expect(r(507, "POST")).toBe(false)
+    for (const status of [400, 401, 403, 404, 413]) expect(r(status, "POST"), String(status)).toBe(false)
+  })
+
+  it("retries a PATCH offset conflict, but not a finished request or a POST conflict", () => {
+    expect(r(409, "PATCH", "Upload-Offset conflict")).toBe(true)
+    expect(r(409, "patch", `${UPLOAD_FINISHED_MESSAGE}\n`)).toBe(false)
+    expect(r(409, "POST", "A request can have up to 50 files")).toBe(false)
+  })
+})
+
+describe("uploadErrorMessage", () => {
+  it("explains a dropped connection or lost sign-in", () => {
+    expect(uploadErrorMessage(null)).toMatch(/connection dropped, or your sign-in expired/)
+    expect(uploadErrorMessage({ status: 0, body: "" })).toMatch(/add the same file/)
+    expect(uploadErrorMessage({ status: 401, body: "Unauthorized" })).toMatch(/signed out/)
+  })
+
+  it("shows the route's own sentence, but not an HTML page or an empty body", () => {
+    expect(uploadErrorMessage({ status: 413, body: "That file is 6.0 GB. Files can be up to 5.0 GB each.\n" })).toBe(
+      "That file is 6.0 GB. Files can be up to 5.0 GB each.",
+    )
+    expect(uploadErrorMessage({ status: 502, body: "<html>Bad gateway</html>" })).toBe("The upload failed (error 502). Add the same file to try again.")
+    expect(uploadErrorMessage({ status: 500, body: "" })).toBe("The upload failed (error 500). Add the same file to try again.")
+  })
+})
+
+describe("upload speed and time left", () => {
+  it("starts at the first sample and moves toward new ones by how long they cover", () => {
+    expect(nextSpeed(null, 10 * MIB, 1000)).toBe(10 * MIB)
+    expect(nextSpeed(10 * MIB, 20 * MIB, 1000)).toBe(12 * MIB) // 1 s of a 5 s window
+    expect(nextSpeed(10 * MIB, 100 * MIB, 5000)).toBe(20 * MIB) // a full window replaces it
+    expect(nextSpeed(10 * MIB, 5, 0)).toBe(10 * MIB)
+  })
+
+  it("formats speed, and nothing before there is one", () => {
+    expect(formatSpeed(12.4 * MIB)).toBe("12.4 MB/s")
+    expect(formatSpeed(null)).toBeNull()
+    expect(formatSpeed(0)).toBeNull()
+  })
+
+  it("formats time left in minutes and hours", () => {
+    expect(formatTimeLeft(30 * MIB, MIB)).toBe("less than a minute left")
+    expect(formatTimeLeft(180 * MIB, MIB)).toBe("about 3 min left")
+    expect(formatTimeLeft(80 * 60 * MIB, MIB)).toBe("about 1 hr 20 min left")
+    expect(formatTimeLeft(120 * 60 * MIB, MIB)).toBe("about 2 hr left")
+    expect(formatTimeLeft(MIB, null)).toBeNull()
+  })
+})
+
+describe("stalledOwnUploads", () => {
+  const ME = "cmeeeeeeeeeeeeeeeeeeeeeee"
+  const now = new Date("2027-01-05T12:00:00.000Z")
+  const ago = (ms: number) => new Date(now.getTime() - ms).toISOString()
+  const file = (id: string, extra = {}) => ({
+    id,
+    status: "UPLOADING",
+    deletedAt: null,
+    uploadedById: ME,
+    createdAt: ago(60 * 60_000),
+    lastProgressAt: ago(UPLOAD_IDLE_MS),
+    ...extra,
+  })
+
+  it("lists the viewer's unfinished uploads that have sat still, not running here", () => {
+    const files = [
+      file("a"),
+      file("b", { lastProgressAt: ago(UPLOAD_IDLE_MS - 1) }), // still moving, maybe in another tab
+      file("c", { uploadedById: "cother" }), // someone else's: they can't resume it
+      file("d", { status: "COMPLETE" }),
+      file("e", { deletedAt: ago(0) }),
+      file("f"), // running in this tab
+      file("g", { lastProgressAt: null }), // never got a byte: judged by when it started
+    ]
+    expect(stalledOwnUploads(files, ME, new Set(["f"]), now).map((f) => f.id)).toEqual(["a", "g"])
+  })
+
+  it("lists nothing for an account with no Person", () => {
+    expect(stalledOwnUploads([file("a", { uploadedById: null })], null, new Set(), now)).toEqual([])
   })
 })

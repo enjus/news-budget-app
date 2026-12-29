@@ -213,6 +213,11 @@ export interface VisualRequestDetail {
   footageUrl: string | null;
   /** "Link to the finished work", set when delivered. */
   deliveredUrl: string | null;
+  /** Footage retention (docs/video-edit-requests.md §8). Genuine instants. */
+  footageDeleteAfter: string | null;
+  footageDeletedAt: string | null;
+  /** Uploaded footage, oldest first, deleted rows included (the purge keeps them as a record). */
+  files: VisualFileItem[];
   personId: string | null;
   requestedById: string | null;
   editorId: string | null;
@@ -230,6 +235,27 @@ export interface VisualRequestDetail {
     onlinePubDateTBD: boolean;
     status: string;
   } | null;
+}
+
+/** One uploaded footage file on a Video edit request, as GET /api/visuals/[id] returns it. */
+export interface VisualFileItem {
+  id: string;
+  /** Display only, never a path. */
+  filename: string;
+  /** Declared size in bytes. */
+  size: number;
+  /** UPLOADING | COMPLETE */
+  status: string;
+  uploadedById: string | null;
+  uploadedBy: { id: string; name: string } | null;
+  /** Genuine instants. */
+  createdAt: string;
+  completedAt: string | null;
+  deletedAt: string | null;
+  /** Bytes on the server so far: the size once finished. */
+  receivedBytes: number;
+  /** When the last bytes of an unfinished upload arrived; null once finished or before the first byte. */
+  lastProgressAt: string | null;
 }
 
 /** One row of GET /api/visuals (the /requests dashboard). No notes or links: those load on the request page. */

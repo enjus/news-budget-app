@@ -38,6 +38,7 @@ import {
   type VisualButton,
   type VisualPermissionTarget,
   type FootageFileTarget,
+  footageFileActions,
   videoEditProblems,
   videoEditColumns,
   requestDisplayName,
@@ -542,17 +543,88 @@ describe("availableVisualActions", () => {
     const actions: Record<VisualButton, VisualAction> = {
       assign: "assign", claim: "assign", start: "advance", deliver: "advance", release: "release",
       decline: "decline", cancel: "cancel", edit: "update", deskNote: "deskNote", deliveredLink: "deliveredLink",
-      attach: "attach", delete: "delete",
+      attach: "attach", delete: "delete", upload: "upload", downloadAll: "downloadFootage",
     }
+    const video = (status: string) => ({ ...v(status), type: "VIDEO" })
     for (const actor of [desk, admin, shooter, reporter, stranger]) {
       for (const status of REQUEST_STATUSES) {
-        for (const button of show(actor, status)) {
+        for (const button of availableVisualActions(actor, video(status))) {
           // Claim is an assign to yourself; the server checks it with that target.
           const target = button === "claim" ? actor.personId : undefined
-          expect(canActOnVisual(actor, v(status), actions[button], target), `${actor.personId} ${status} ${button}`).toBe(true)
+          expect(canActOnVisual(actor, video(status), actions[button], target), `${actor.personId} ${status} ${button}`).toBe(true)
         }
       }
     }
+  })
+})
+
+describe("footage buttons", () => {
+  const REQUESTER = "creqqqqqqqqqqqqqqqqqqqqqq"
+  const EDITOR = "cediiiiiiiiiiiiiiiiiiiiii"
+  const ASSIGNEE = "casssssssssssssssssssssss"
+  const OTHER = "cothhhhhhhhhhhhhhhhhhhhhh"
+  const video = (status: string, extra: Partial<VisualPermissionTarget> = {}): VisualPermissionTarget => ({
+    status,
+    type: "VIDEO",
+    personId: status === "REQUESTED" ? null : ASSIGNEE,
+    requestedById: REQUESTER,
+    editorId: EDITOR,
+    ...extra,
+  })
+  const footage = (actor: VisualActor, visual: VisualPermissionTarget) =>
+    availableVisualActions(actor, visual).filter((b) => b === "upload" || b === "downloadAll")
+  const producer = (personId: string | null): VisualActor => ({ role: "PRODUCER", personId })
+
+  it("offers Upload and Download all to the requester, editor, assignee and the desk while the request is open", () => {
+    for (const status of ["REQUESTED", "ASSIGNED", "IN_PROGRESS"]) {
+      for (const actor of [producer(REQUESTER), producer(EDITOR), { role: "SUPERVISOR", personId: OTHER }]) {
+        expect(footage(actor, video(status)), `${actor.personId} ${status}`).toEqual(["upload", "downloadAll"])
+      }
+    }
+    expect(footage(producer(ASSIGNEE), video("IN_PROGRESS"))).toEqual(["upload", "downloadAll"])
+  })
+
+  it("keeps Download all but drops Upload once the request is finished", () => {
+    for (const status of ["DELIVERED", "DECLINED", "CANCELED"]) {
+      expect(footage(producer(REQUESTER), video(status)), status).toEqual(["downloadAll"])
+    }
+  })
+
+  it("offers neither after the purge, to anyone else, or on other types", () => {
+    expect(footage(producer(ASSIGNEE), video("DELIVERED", { footageDeletedAt: "2027-02-21T08:00:00.000Z" }))).toEqual([])
+    expect(footage(producer(OTHER), video("ASSIGNED"))).toEqual([])
+    expect(footage({ role: "VIEWER", personId: REQUESTER }, video("ASSIGNED"))).toEqual([])
+    expect(footage({ role: "ADMIN", personId: null }, video("ASSIGNED", { type: "PHOTO" }))).toEqual([])
+  })
+
+  describe("footageFileActions", () => {
+    const complete = (uploadedById: string | null, extra: Partial<FootageFileTarget> = {}): FootageFileTarget => ({
+      uploadedById,
+      status: "COMPLETE",
+      deletedAt: null,
+      ...extra,
+    })
+
+    it("lets the uploader delete their own file, and the people on the request download it", () => {
+      expect(footageFileActions(producer(REQUESTER), video("ASSIGNED"), complete(REQUESTER))).toEqual({ download: true, delete: true })
+      // The editor can download but didn't upload this one, and isn't the assignee.
+      expect(footageFileActions(producer(EDITOR), video("ASSIGNED"), complete(REQUESTER))).toEqual({ download: true, delete: false })
+      expect(footageFileActions(producer(ASSIGNEE), video("ASSIGNED"), complete(REQUESTER))).toEqual({ download: true, delete: true })
+    })
+
+    it("lets an uploader who isn't otherwise on the request delete their file but not download it", () => {
+      expect(footageFileActions(producer(OTHER), video("ASSIGNED"), complete(OTHER))).toEqual({ download: false, delete: true })
+    })
+
+    it("offers nothing for an unfinished or deleted file", () => {
+      const admin: VisualActor = { role: "ADMIN", personId: OTHER }
+      expect(footageFileActions(admin, video("ASSIGNED"), complete(OTHER, { status: "UPLOADING" }))).toEqual({ download: false, delete: false })
+      expect(footageFileActions(admin, video("ASSIGNED"), complete(OTHER, { deletedAt: "2027-02-21T08:00:00.000Z" }))).toEqual({ download: false, delete: false })
+    })
+
+    it("stops deletes once the request is finished, but not downloads", () => {
+      expect(footageFileActions(producer(ASSIGNEE), video("DELIVERED"), complete(ASSIGNEE))).toEqual({ download: true, delete: false })
+    })
   })
 })
 

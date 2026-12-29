@@ -6,6 +6,7 @@ import { updateVisualSchema } from "@/lib/validations";
 import { canCreateContent } from "@/lib/utils";
 import { notifyRequesterOfOutcome } from "@/lib/visual-requester-notify-server";
 import { notifyVisualAssignment } from "@/lib/visual-assign-notify-server";
+import { uploadProgress, uploadSettings } from "@/lib/visual-uploads-server";
 import { checkReadLimit, checkWriteLimit, requireJSON, prismaErrorCode } from "@/lib/api-helpers";
 import {
   canActOnVisual,
@@ -96,6 +97,22 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
         personId: true,
         requestedById: true,
         editorId: true,
+        footageDeleteAfter: true,
+        footageDeletedAt: true,
+        files: {
+          orderBy: { createdAt: "asc" },
+          select: {
+            id: true,
+            filename: true,
+            size: true,
+            status: true,
+            uploadedById: true,
+            uploadedBy: { select: { id: true, name: true } },
+            createdAt: true,
+            completedAt: true,
+            deletedAt: true,
+          },
+        },
         createdAt: true,
         updatedAt: true,
         person: { select: { id: true, name: true, isActive: true } },
@@ -109,7 +126,23 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
     if (!visual) {
       return NextResponse.json({ error: "Visual not found" }, { status: 404 });
     }
-    return NextResponse.json(visual);
+    // Sizes are BigInt (files pass 2 GB), which JSON can't carry: Number() is
+    // exact far past 20 GB. An unfinished upload also reports how far it got.
+    const { dir } = visual.files.some((f) => f.status === "UPLOADING" && !f.deletedAt)
+      ? await uploadSettings()
+      : { dir: null };
+    const files = await Promise.all(
+      visual.files.map(async (f) => {
+        const progress = dir && f.status === "UPLOADING" && !f.deletedAt ? await uploadProgress(dir, visual.id, f.id) : null;
+        return {
+          ...f,
+          size: Number(f.size),
+          receivedBytes: f.status === "COMPLETE" ? Number(f.size) : (progress?.bytes ?? 0),
+          lastProgressAt: progress?.at ?? null,
+        };
+      })
+    );
+    return NextResponse.json({ ...visual, files });
   } catch (error) {
     console.error("GET /api/visuals/[id] error:", error);
     return NextResponse.json({ error: "Failed to fetch visual" }, { status: 500 });

@@ -1159,6 +1159,40 @@ describe("Video edit emails", () => {
       expect(videoEditRows({ ...video, type: "PHOTO" })).toEqual([])
       expect(videoEditRows({ type: "VIDEO" })).toEqual([])
     })
+
+    it("ends with the uploads line: uploaded files, or footage on its way", () => {
+      const uploaded = videoEditRows({ ...video, footage: { files: 3, bytes: 12.4 * 1024 ** 3, uploading: false } })
+      expect(uploaded.map((r) => r.label)).toEqual([...VIDEO_LABELS, "Uploaded footage"])
+      expect(uploaded.at(-1)!.text).toBe("3 files, 12.4 GB")
+      const coming = videoEditRows({ ...video, footage: { files: 0, bytes: 0, uploading: true } })
+      expect(coming.at(-1)).toEqual({ label: "Footage", text: "being uploaded to the request page", html: "being uploaded to the request page" })
+      expect(labels({ ...video, footage: null })).toEqual(VIDEO_LABELS)
+      expect(videoEditRows({ ...video, type: "PHOTO", footage: { files: 1, bytes: 1, uploading: false } })).toEqual([])
+    })
+  })
+
+  it("puts the uploads line in the desk, assignee, Notify on assignment, requester and editor emails, not the reassigned one", () => {
+    const footage = { files: 2, bytes: 5 * 1024 ** 3, uploading: true }
+    const line = "Uploaded footage: 2 files, 5 GB"
+    const a = { ...assign, footage }
+    for (const email of [
+      visualRequestEmail({ ...request, footage }),
+      assigneeNoticeEmail(a),
+      deskAssignedEmail(a),
+      requesterAssignedEmail(a),
+      requesterAssignedEmail(a, "editor"),
+      requesterNoticeEmail({ ...notice, footage })!,
+      requesterNoticeEmail({ ...notice, footage }, "editor")!,
+    ]) {
+      expect(email.text, email.subject).toContain(line)
+      expect(email.html, email.subject).toContain("<strong>Uploaded footage:</strong> 2 files, 5 GB")
+    }
+    expect(previousAssigneeEmail(a).text).not.toContain("footage")
+  })
+
+  it("tells the desk at filing that footage is being uploaded", () => {
+    const email = visualRequestEmail({ ...request, footageUrl: null, footage: { files: 0, bytes: 0, uploading: true } })
+    expect(email.text).toContain("Footage: being uploaded to the request page")
   })
 
   it("labels Video edit in every subject and keeps the prefix", () => {
