@@ -131,6 +131,38 @@ describe("formatBudgetLineCopy visual credits", () => {
   })
 })
 
+describe("formatBudgetLineCopy punctuation", () => {
+  const copy = (budgetLine: string, wordCount: number | null = 1200) =>
+    formatBudgetLineCopy({
+      slug: "council-vote",
+      budgetLine,
+      wordCount,
+      assignments: [],
+      visuals: [],
+    } as unknown as StoryListItem)
+
+  it("puts one period after the budget line, whether or not it was typed", () => {
+    for (const line of ["Council votes", "Council votes.", "Council votes. ", "Council votes..", "Council votes.\n", "Council votes.\u00a0"]) {
+      expect(copy(line), JSON.stringify(line)).toBe("council vote: Council votes. 1,200 words")
+    }
+  })
+
+  it("adds no period after a line that already ends a sentence", () => {
+    for (const line of ['Mayor says "no."', "Mayor says “no.”", "Will it pass?", "It passed!", "(It passed.)", "And then…", "And then..."]) {
+      expect(copy(line), line).toBe(`council vote: ${line} 1,200 words`)
+    }
+  })
+
+  it("keeps the ending as typed when nothing follows the budget line", () => {
+    expect(copy("Council votes.", null)).toBe("council vote: Council votes.")
+    expect(copy("Council votes", null)).toBe("council vote: Council votes")
+  })
+
+  it("still adds a period after a closing quote with no punctuation inside", () => {
+    expect(copy("Mayor vetoes “sit-lie”")).toBe("council vote: Mayor vetoes “sit-lie”. 1,200 words")
+  })
+})
+
 describe("dedupeVisualCredits", () => {
   it("collapses duplicate story+type credits", () => {
     const out = dedupeVisualCredits([

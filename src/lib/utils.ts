@@ -355,18 +355,26 @@ export function surname(name: string): string {
   return displayName(parts[parts.length - 1]);
 }
 
-/** Build a copy-paste budget line string for a story card.
+/** The parts of a story that the copied budget line uses. */
+export type BudgetLineCopySource = Pick<StoryListItem, "slug" | "budgetLine" | "wordCount" | "assignments" | "visuals">;
+
+// Sentence-ending punctuation, optionally inside closing quotes or brackets: `."`, `?`, `!)`.
+const ENDS_SENTENCE = /[.?!…]["'”’)\]]*$/;
+
+/** Build a copy-paste budget line string for a story.
  *  Format: "Slug: Budget line. 1,200 words. Photos by Smith. Jones & Williams/Martinez"
  *  - Reporters listed first, joined by " & "
  *  - Editor surname follows "/" with no extra label
  *  - "Photos by" uses surnames of photographers assigned to PHOTO visuals
  *    that count as credits (planned or delivered — not merely requested)
- *  - Word count and photo credit omitted when absent */
-export function formatBudgetLineCopy(story: StoryListItem): string {
+ *  - Word count and photo credit omitted when absent
+ *  - Parts are joined by ". ", or just a space when a part already ends a sentence */
+export function formatBudgetLineCopy(story: BudgetLineCopySource): string {
   const parts: string[] = [];
 
   const slug = story.slug.replace(/-/g, " ");
-  const budgetLine = (story.budgetLine ?? "").replace(/\.+$/, "");
+  // Keep the typed ending, but collapse an accidental ".." (an ellipsis stays).
+  const budgetLine = (story.budgetLine ?? "").trim().replace(/(^|[^.])\.\.$/, "$1.");
   parts.push(`${slug}: ${budgetLine}`.trimEnd());
 
   if (story.wordCount) {
@@ -408,7 +416,7 @@ export function formatBudgetLineCopy(story: StoryListItem): string {
     parts.push(peoplePart);
   }
 
-  return parts.join(". ");
+  return parts.reduce((copy, part) => `${copy}${ENDS_SENTENCE.test(copy) ? " " : ". "}${part}`);
 }
 
 export const ROLE_ABBREV: Record<string, string> = {

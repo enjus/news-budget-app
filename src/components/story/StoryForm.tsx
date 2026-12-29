@@ -61,6 +61,8 @@ export interface StoryFormHandle {
   currentVersion: () => Promise<number | undefined>
   /** Take the version from such a request once it's accepted. */
   adoptVersion: (version: unknown) => void
+  /** What the form shows now, saved or not, for copying the budget line. */
+  copyValues: () => Pick<StoryWithRelations, "slug" | "budgetLine" | "wordCount">
 }
 
 /** Edit mode saves these on their own (a held status aside). */
@@ -243,6 +245,10 @@ function StoryForm({ story, initialValues, onSuccess, onUnsavedChange }, ref) {
     submitNotify: () => { notifyRef.current = true; draftRef.current = false; handleSubmit(onSubmit, onInvalid)() },
     currentVersion,
     adoptVersion,
+    copyValues: () => {
+      const { slug, budgetLine, wordCount } = getValues()
+      return { slug: slug ?? "", budgetLine: budgetLine ?? "", wordCount: wordCount || null }
+    },
   }))
 
   // Toggle any indicator chip (Enterprise, AI Contributed, or an editorial tag).

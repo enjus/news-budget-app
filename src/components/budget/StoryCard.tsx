@@ -1,10 +1,10 @@
 "use client"
 
-import { useState } from "react"
 import Link from "next/link"
 import { Sparkles, Camera, BarChart2, Map, ExternalLink, Video, FileText, Check, Clipboard, MessageSquare } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
-import { cn, surname, displayName, ROLE_ABBREV, PERSON_ROLE_LABELS, formatTime, formatOnlinePubShort, formatBudgetLineCopy } from "@/lib/utils"
+import { cn, surname, displayName, ROLE_ABBREV, PERSON_ROLE_LABELS, formatTime, formatOnlinePubShort } from "@/lib/utils"
+import { useCopyBudgetLine } from "@/lib/hooks/useCopyBudgetLine"
 import { useTags } from "@/lib/hooks/useTags"
 import { TagChip } from "@/components/tags/TagChip"
 import { CARD_SIZE } from "@/components/budget/card-size"
@@ -141,7 +141,7 @@ export function StoryCard({
   onToggleSelect,
   size = "default",
 }: StoryCardProps) {
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useCopyBudgetLine()
   const s = CARD_SIZE[size]
   const { tagByKey, isLoading: tagsLoading } = useTags()
   // Chips link to their views, except while the card's own click is busy
@@ -151,10 +151,7 @@ export function StoryCard({
   function handleCopy(e: React.MouseEvent) {
     e.preventDefault()
     e.stopPropagation()
-    navigator.clipboard.writeText(formatBudgetLineCopy(story)).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    })
+    copy(story)
   }
   // Declined/canceled requests don't count as coverage; requested ones do (it's planned).
   const liveVisuals = story.visuals.filter((v) => isActiveStatus(v.status))
@@ -225,9 +222,11 @@ export function StoryCard({
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <button
+                type="button"
                 onClick={handleCopy}
-                className="opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground/50 hover:text-muted-foreground"
+                className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity text-muted-foreground/50 hover:text-muted-foreground"
                 title="Copy budget line"
+                aria-label="Copy budget line"
               >
                 {copied
                   ? <Check className={cn("text-emerald-500", s.actionIcon)} />

@@ -4,7 +4,7 @@ import { useRef, useState } from "react"
 import { toast } from "sonner"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { ExternalLink, MessageSquare, Send } from "lucide-react"
+import { Check, Clipboard, ExternalLink, MessageSquare, Send } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -28,6 +28,7 @@ import { StoryVideoSection } from "./StoryVideoSection"
 import { VIDEOS_ENABLED } from "@/lib/features"
 import { differenceInDays } from "date-fns"
 import { STORY_STATUS_LABELS, formatPubDate } from "@/lib/utils"
+import { useCopyBudgetLine } from "@/lib/hooks/useCopyBudgetLine"
 import { useFormRemountKey } from "@/lib/hooks/useFormRemountKey"
 import type { StoryWithRelations } from "@/types/index"
 import { apiPath } from "@/lib/api-path"
@@ -59,6 +60,23 @@ function CommentJumpLink({ count }: { count: number }) {
         {count === 1 ? "comment — jump to thread" : "comments — jump to thread"}
       </span>
     </a>
+  )
+}
+
+/** `getEdits` returns the form's current values, so the copy matches what's on screen. */
+function CopyBudgetLineButton({
+  story,
+  getEdits,
+}: {
+  story: StoryWithRelations
+  getEdits?: () => Partial<StoryWithRelations> | undefined
+}) {
+  const { copied, copy } = useCopyBudgetLine()
+  return (
+    <Button type="button" size="sm" variant="ghost" onClick={() => copy({ ...story, ...getEdits?.() })}>
+      {copied ? <Check className="text-emerald-500" /> : <Clipboard />}
+      Copy budget line
+    </Button>
   )
 }
 
@@ -153,6 +171,7 @@ export function StoryDetail({ story, onUpdate, readOnly }: StoryDetailProps) {
           </div>
           <div className="flex items-center gap-2">
             <CommentJumpLink count={story.comments.length} />
+            <CopyBudgetLineButton story={story} />
             <Badge variant="outline">{STORY_STATUS_LABELS[story.status] ?? story.status}</Badge>
           </div>
         </div>
@@ -255,8 +274,9 @@ export function StoryDetail({ story, onUpdate, readOnly }: StoryDetailProps) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold tracking-tight">{story.slug}</h1>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <CommentJumpLink count={story.comments.length} />
+          <CopyBudgetLineButton story={story} getEdits={() => formRef.current?.copyValues()} />
           <Button
             type="button"
             size="sm"
