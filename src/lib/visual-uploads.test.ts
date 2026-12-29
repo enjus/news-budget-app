@@ -47,6 +47,9 @@ import {
   formatTimeLeft,
   stalledOwnUploads,
   UPLOAD_IDLE_MS,
+  footageDateLabel,
+  daysUntil,
+  footageRetentionNotice,
 } from "./visual-uploads"
 
 // Real Prisma cuid()s, from the local database.
@@ -708,5 +711,38 @@ describe("stalledOwnUploads", () => {
 
   it("lists nothing for an account with no Person", () => {
     expect(stalledOwnUploads([file("a", { uploadedById: null })], null, new Set(), now)).toEqual([])
+  })
+})
+
+describe("retention on the page", () => {
+  it("labels dates in the newsroom's calendar, not UTC", () => {
+    expect(footageDateLabel("2027-02-21T20:00:00.000Z")).toBe("Feb 21, 2027")
+    // 9 PM Pacific on the 21st is already the 22nd in UTC.
+    expect(footageDateLabel(new Date("2027-02-22T05:00:00.000Z"))).toBe("Feb 21, 2027")
+  })
+
+  it("counts whole days left, rounding up, never below zero", () => {
+    const now = new Date("2027-02-14T12:00:00.000Z")
+    expect(daysUntil(new Date("2027-02-21T12:00:00.000Z"), now)).toBe(7)
+    expect(daysUntil(new Date("2027-02-21T11:00:00.000Z"), now)).toBe(7)
+    expect(daysUntil(new Date("2027-02-14T13:00:00.000Z"), now)).toBe(1)
+    expect(daysUntil(new Date("2027-02-13T12:00:00.000Z"), now)).toBe(0)
+  })
+
+  it("states the 60-day rule on an open request with footage, and nothing without", () => {
+    const open = { status: "IN_PROGRESS", footageDeleteAfter: null, footageDeletedAt: null }
+    expect(footageRetentionNotice({ ...open, hasFiles: true })).toEqual({ kind: "policy" })
+    expect(footageRetentionNotice({ ...open, hasFiles: false })).toEqual({ kind: "none" })
+  })
+
+  it("gives the delete date once closed, and the deleted date after the purge", () => {
+    const closed = { status: "DELIVERED", footageDeleteAfter: "2027-02-21T20:00:00.000Z", footageDeletedAt: null, hasFiles: true }
+    expect(footageRetentionNotice(closed)).toEqual({ kind: "scheduled", date: "Feb 21, 2027" })
+    expect(footageRetentionNotice({ ...closed, footageDeletedAt: "2027-02-22T03:00:00.000Z", hasFiles: false })).toEqual({
+      kind: "deleted",
+      date: "Feb 21, 2027",
+    })
+    // Closed with no footage: no date was ever set.
+    expect(footageRetentionNotice({ ...closed, status: "CANCELED", footageDeleteAfter: null, hasFiles: false })).toEqual({ kind: "none" })
   })
 })

@@ -244,6 +244,7 @@ export type VisualButton =
   // In the Footage section, not the action row (docs/video-edit-requests.md §5–§6):
   | "upload"       // the uploader; the page also needs uploads switched on
   | "downloadAll"  // Download all, and the per-file links (each file still checked by footageFileActions)
+  | "extendFootage" // Keep 30 more days, on a closed request whose footage has a delete date
 
 /**
  * Which buttons to show this actor on a request: each is canActOnVisual() and,
@@ -272,6 +273,7 @@ export function availableVisualActions(actor: VisualActor, visual: VisualPermiss
   if (visual.type === "VIDEO") {
     if (can("upload")) buttons.push("upload")
     if (can("downloadFootage")) buttons.push("downloadAll")
+    if (can("extendFootage")) buttons.push("extendFootage")
   }
   return buttons
 }

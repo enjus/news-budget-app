@@ -272,7 +272,9 @@ export function RequestDetail({ request, onUpdate }: RequestDetailProps) {
   }
 
   // The assign block and the Footage section have their own places; the rest are buttons in one row.
-  const hasActions = [...buttons].some((b) => b !== "assign" && b !== "upload" && b !== "downloadAll")
+  const hasActions = [...buttons].some(
+    (b) => b !== "assign" && b !== "upload" && b !== "downloadAll" && b !== "extendFootage",
+  )
 
   return (
     <div className="space-y-6">

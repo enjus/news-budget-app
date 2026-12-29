@@ -7,6 +7,7 @@ import { canCreateContent } from "@/lib/utils";
 import { notifyRequesterOfOutcome } from "@/lib/visual-requester-notify-server";
 import { notifyVisualAssignment } from "@/lib/visual-assign-notify-server";
 import { uploadProgress, uploadSettings } from "@/lib/visual-uploads-server";
+import { footageDeleteAfter, footageDeleteAfterOnClose } from "@/lib/visual-uploads";
 import { checkReadLimit, checkWriteLimit, requireJSON, prismaErrorCode } from "@/lib/api-helpers";
 import {
   canActOnVisual,
@@ -405,6 +406,12 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     if (releasing) data.personId = null;
     if (transitioning) data.status = nextStatus;
     if (nextStatus === "DECLINED") data.declineReason = input.declineReason!.trim();
+    // Closing a request with footage starts its 60 days (§8), in the same guarded write.
+    const closing = transitioning && !isTerminalStatus(existing.status) && isTerminalStatus(nextStatus!);
+    if (closing) {
+      const deleteAfter = footageDeleteAfterOnClose(existing.status, nextStatus!, existing._count.files > 0, new Date());
+      if (deleteAfter) data.footageDeleteAfter = deleteAfter;
+    }
 
     // Nothing to write (e.g. the story it's already on, or storyId: null on a
     // request with no story): return the row as is. An empty updateMany matches
@@ -422,6 +429,15 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     });
     if (updated.count === 0) {
       return NextResponse.json({ error: "This visual was changed by someone else. Please reload." }, { status: 409 });
+    }
+    // An upload created between the read above and the write (it takes the row
+    // lock and checks the status, so it can only have started before the close)
+    // would otherwise leave footage with no delete date. Set one if so.
+    if (closing && !data.footageDeleteAfter) {
+      await prisma.visual.updateMany({
+        where: { id, footageDeleteAfter: null, files: { some: { deletedAt: null } } },
+        data: { footageDeleteAfter: footageDeleteAfter(new Date()) },
+      });
     }
 
     // Decline and delivery tell the requester (slice 3, decision 2), after the

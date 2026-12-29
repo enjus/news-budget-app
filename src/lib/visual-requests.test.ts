@@ -543,7 +543,7 @@ describe("availableVisualActions", () => {
     const actions: Record<VisualButton, VisualAction> = {
       assign: "assign", claim: "assign", start: "advance", deliver: "advance", release: "release",
       decline: "decline", cancel: "cancel", edit: "update", deskNote: "deskNote", deliveredLink: "deliveredLink",
-      attach: "attach", delete: "delete", upload: "upload", downloadAll: "downloadFootage",
+      attach: "attach", delete: "delete", upload: "upload", downloadAll: "downloadFootage", extendFootage: "extendFootage",
     }
     const video = (status: string) => ({ ...v(status), type: "VIDEO" })
     for (const actor of [desk, admin, shooter, reporter, stranger]) {
@@ -588,6 +588,17 @@ describe("footage buttons", () => {
     for (const status of ["DELIVERED", "DECLINED", "CANCELED"]) {
       expect(footage(producer(REQUESTER), video(status)), status).toEqual(["downloadAll"])
     }
+  })
+
+  it("offers Keep 30 more days to the assignee and the desk on a closed request with a delete date", () => {
+    const closed = video("DELIVERED", { footageDeleteAfter: "2027-02-21T20:00:00.000Z" })
+    const keep = (actor: VisualActor, v: VisualPermissionTarget) => availableVisualActions(actor, v).includes("extendFootage")
+    expect(keep(producer(ASSIGNEE), closed)).toBe(true)
+    expect(keep({ role: "SUPERVISOR", personId: OTHER }, closed)).toBe(true)
+    expect(keep(producer(REQUESTER), closed)).toBe(false)
+    expect(keep(producer(ASSIGNEE), video("DELIVERED"))).toBe(false) // no date: no footage when it closed
+    expect(keep(producer(ASSIGNEE), video("IN_PROGRESS", { footageDeleteAfter: "2027-02-21T20:00:00.000Z" }))).toBe(false)
+    expect(keep(producer(ASSIGNEE), { ...closed, footageDeletedAt: "2027-02-22T03:00:00.000Z" })).toBe(false)
   })
 
   it("offers neither after the purge, to anyone else, or on other types", () => {

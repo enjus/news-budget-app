@@ -322,9 +322,15 @@ export function VisualRequestForm({
   useEffect(() => {
     if (!allUploaded || !filedId || left.current) return
     left.current = true
-    toast.success("Footage uploaded")
-    onSubmitted({ id: filedId })
-  }, [allUploaded, filedId, onSubmitted])
+    // The standalone form opens the request page next; the story form closes
+    // on the story page (stage 7 decision 1), so its toast links to the request.
+    const id = filedId
+    toast.success(
+      "Footage uploaded",
+      standalone ? undefined : { action: { label: "View request", onClick: () => router.push(`/requests/${id}`) } },
+    )
+    onSubmitted({ id })
+  }, [allUploaded, filedId, onSubmitted, standalone, router])
 
   return (
     <div className="space-y-3 rounded-lg border border-dashed p-3">

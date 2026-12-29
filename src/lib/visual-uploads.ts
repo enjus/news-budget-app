@@ -684,3 +684,48 @@ export function stalledOwnUploads<
     return now.getTime() - last >= UPLOAD_IDLE_MS
   })
 }
+
+// ─── Retention on the page and in the warning (stage 8) ──────────────────────
+
+/** "Feb 21, 2027": a footage date (a genuine instant) as the newsroom's calendar date. */
+export function footageDateLabel(date: Date | string): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Los_Angeles",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(typeof date === "string" ? new Date(date) : date)
+}
+
+/** Whole days from now until `date`, rounded up; 0 once it has passed. */
+export function daysUntil(date: Date, now: Date): number {
+  return Math.max(0, Math.ceil((date.getTime() - now.getTime()) / DAY_MS))
+}
+
+/** What the request page says about keeping its footage. */
+export type FootageRetentionNotice =
+  | { kind: "none" }
+  /** Open request: "kept for 60 days after this request is delivered, declined or canceled". */
+  | { kind: "policy" }
+  /** Closed, with a date: "will be deleted on Feb 21, 2027". */
+  | { kind: "scheduled"; date: string }
+  /** Purged: "was deleted on Feb 21, 2027". */
+  | { kind: "deleted"; date: string }
+
+/**
+ * The retention line in the Footage section (docs/video-edit-requests.md §8).
+ * `hasFiles` is whether the request has files not deleted; an open request
+ * with none says nothing (the upload hint covers it).
+ */
+export function footageRetentionNotice(r: {
+  status: string
+  footageDeleteAfter: Date | string | null
+  footageDeletedAt: Date | string | null
+  hasFiles: boolean
+}): FootageRetentionNotice {
+  if (r.footageDeletedAt) return { kind: "deleted", date: footageDateLabel(r.footageDeletedAt) }
+  if (isTerminalStatus(r.status)) {
+    return r.footageDeleteAfter ? { kind: "scheduled", date: footageDateLabel(r.footageDeleteAfter) } : { kind: "none" }
+  }
+  return r.hasFiles ? { kind: "policy" } : { kind: "none" }
+}

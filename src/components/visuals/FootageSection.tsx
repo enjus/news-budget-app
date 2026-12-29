@@ -1,8 +1,8 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
-import { Download, Trash2 } from "lucide-react"
+import { CalendarPlus, Download, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
   AlertDialog,
@@ -18,7 +18,11 @@ import { apiPath } from "@/lib/api-path"
 import { useFootageUploads, type UploadItem } from "@/lib/hooks/useFootageUploads"
 import { footageFileActions, type VisualActor, type VisualButton } from "@/lib/visual-requests"
 import {
+  FOOTAGE_EXTENSION_DAYS,
+  FOOTAGE_RETENTION_DAYS,
   checkPickedFiles,
+  footageDateLabel,
+  footageRetentionNotice,
   formatBytes,
   sanitizeFilename,
   stalledOwnUploads,
@@ -30,7 +34,7 @@ import { FootageDropZone, ProgressBar, UploadProgressRow, uploadLimitsText } fro
 interface FootageSectionProps {
   request: VisualRequestDetail
   actor: VisualActor | null
-  /** From availableVisualActions(): "upload" and "downloadAll" are read here. */
+  /** From availableVisualActions(): "upload", "downloadAll" and "extendFootage" are read here. */
   buttons: ReadonlySet<VisualButton>
   /** Undefined while loading or when the config can't be read: treated as off. */
   config: PublicUploadConfig | undefined
@@ -48,8 +52,11 @@ function resumes(file: File, stalled: readonly VisualFileItem[]): boolean {
  * §5–§7): upload (pick or drop, three at a time, with progress), the list of
  * files with Download and Delete where allowed, and Download all. Anyone who
  * can read the request sees the list; only the requester, editor, assignee and
- * the desk get download links. Retention dates and "Keep 30 more days" are
- * stage 8.
+ * the desk get download links. Then retention (§8): the 60-day rule while
+ * open, the delete date once closed with Keep 30 more days for the assignee
+ * and the desk, and the date it was deleted. The warning email links here with
+ * ?keep=1, which scrolls to this section and points at the Keep button; only
+ * the button extends, never the link.
  */
 export function FootageSection({ request, actor, buttons, config, onUpdate }: FootageSectionProps) {
   const uploadsOn = config?.enabled === true
@@ -62,6 +69,15 @@ export function FootageSection({ request, actor, buttons, config, onUpdate }: Fo
   const [refused, setRefused] = useState<{ name: string; error: string }[]>([])
   const [confirmDelete, setConfirmDelete] = useState<VisualFileItem | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const [extending, setExtending] = useState(false)
+  // Arrived from the warning email's link (?keep=1): scroll here and point at Keep 30 more days.
+  const [keepHighlight, setKeepHighlight] = useState(false)
+  const sectionRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("keep") !== "1") return
+    setKeepHighlight(true)
+    requestAnimationFrame(() => sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }))
+  }, [])
   // For telling a stalled upload from one still moving in another tab.
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -115,6 +131,26 @@ export function FootageSection({ request, actor, buttons, config, onUpdate }: Fo
     }
   }
 
+  async function handleExtend() {
+    setExtending(true)
+    try {
+      const res = await fetch(apiPath(`/api/visuals/${request.id}/footage/extend`), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json?.error ?? `Couldn't keep the footage longer (${res.status})`)
+      toast.success(`Footage kept until ${footageDateLabel(json.footageDeleteAfter)}`)
+      setKeepHighlight(false)
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Couldn't keep the footage longer")
+    } finally {
+      setExtending(false)
+      onUpdate()
+    }
+  }
+
   async function handleDelete(file: VisualFileItem) {
     setDeleting(true)
     try {
@@ -134,9 +170,11 @@ export function FootageSection({ request, actor, buttons, config, onUpdate }: Fo
   }
 
   const totalBytes = complete.reduce((s, f) => s + f.size, 0)
+  const retention = footageRetentionNotice({ ...request, hasFiles: live.length > 0 })
+  const canKeep = buttons.has("extendFootage")
 
   return (
-    <section aria-label="Footage" id="footage" className="space-y-3">
+    <section ref={sectionRef} aria-label="Footage" id="footage" className="scroll-mt-20 space-y-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-sm font-medium">
           Footage
@@ -155,6 +193,29 @@ export function FootageSection({ request, actor, buttons, config, onUpdate }: Fo
           </Button>
         )}
       </div>
+
+      {retention.kind === "policy" && (
+        <p className="text-xs text-muted-foreground">
+          Footage is kept for {FOOTAGE_RETENTION_DAYS} days after this request is delivered, declined or canceled.
+        </p>
+      )}
+      {retention.kind === "deleted" && <p className="text-sm text-muted-foreground">Footage was deleted on {retention.date}.</p>}
+      {retention.kind === "scheduled" && (
+        <div
+          className={
+            keepHighlight && canKeep
+              ? "flex flex-wrap items-center gap-2 rounded-md border border-amber-500/60 bg-amber-500/10 px-3 py-2"
+              : "flex flex-wrap items-center gap-2"
+          }
+        >
+          <p className="text-sm">Footage will be deleted on {retention.date}.</p>
+          {canKeep && (
+            <Button type="button" size="sm" variant={keepHighlight ? "default" : "outline"} disabled={extending} onClick={handleExtend}>
+              <CalendarPlus className="size-4" /> Keep {FOOTAGE_EXTENSION_DAYS} more days
+            </Button>
+          )}
+        </div>
+      )}
 
       {stalled.length > 0 && canUpload && (
         <div role="status" className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">

@@ -16,7 +16,7 @@ import {
   type VideoEditFields,
 } from "@/lib/visual-requests"
 import { visualTypeLabel } from "@/lib/visual-types"
-import { footageLine, type FootageSummary } from "@/lib/visual-uploads"
+import { daysUntil, footageDateLabel, footageLine, formatBytes, type FootageSummary } from "@/lib/visual-uploads"
 
 // Desk routing (recipient resolution and list validation) has no mail
 // dependency, so the admin page can use it in the browser. Re-exported here so
@@ -282,6 +282,11 @@ export interface DeletedStoryNotice {
   status: string
   person: (NotifiablePerson & { name: string }) | null
   story: { id: string; slug: string; budgetLine: string }
+  /**
+   * Kept (unplaced) rather than deleted with the story. IN_PROGRESS always is;
+   * an ASSIGNED request is when it has uploaded footage (decision 8).
+   */
+  kept?: boolean
 }
 
 /** Statuses whose assignee gets a notice. REQUESTED has no assignee; the rest are credits or over. */
@@ -308,6 +313,13 @@ function noticeLine(n: DeletedStoryNotice): NoticeLine | null {
   const label = typeLabel(n.type)
   switch (n.status) {
     case "ASSIGNED":
+      // A request with uploaded footage is kept, unplaced, so the footage isn't lost with the story.
+      if (n.kept) {
+        return {
+          text: `${label} (assigned): the request was kept, with its uploaded footage, and is now unplaced. Attach it to another story from its request page:`,
+          href: `${APP_URL}/requests/${n.id}`,
+        }
+      }
       return { text: `${label} (assigned): this assignment was removed with the story.` }
     case "IN_PROGRESS":
       // The visual survives unplaced (storyId = null); its request page is
@@ -370,6 +382,72 @@ export function storyDeletedEmail(group: StoryDeletedGroup, deletedBy: string): 
       .join("")}</ul>` +
     `<p><strong>Deleted by:</strong> ${escapeHtml(deletedBy)}</p>`
 
+  return { subject, text, html }
+}
+
+// ─── Footage deletion warning (docs/video-edit-requests.md §8) ────────────────
+
+/** What the warning email needs: the request, its delete date and its footage. */
+export interface FootageWarningInput {
+  id: string
+  type: string
+  description: string | null
+  videoHeadline?: string | null
+  story: { id: string; slug: string; budgetLine: string } | null
+  footageDeleteAfter: Date
+  /** Finished files not deleted, and their total size. */
+  files: number
+  bytes: number
+}
+
+/**
+ * Who gets the warning: the assignee, when they can be emailed (active staff,
+ * notifiableEmail()); otherwise the Video desk list, so an unassigned request,
+ * or one whose assignee has left, still reaches someone. Empty when neither
+ * has an address: the cron reports that as a failed warning.
+ */
+export function footageWarningRecipients(
+  assignee: NotifiablePerson | null,
+  deskList: readonly string[],
+): { to: string[]; via: "assignee" | "desk" | null } {
+  const email = notifiableEmail(assignee)
+  if (email) return { to: [email], via: "assignee" }
+  if (deskList.length > 0) return { to: [...deskList], via: "desk" }
+  return { to: [], via: null }
+}
+
+/**
+ * The warning sent before a closed request's footage is deleted. Its link
+ * opens the request page with ?keep=1, which points at the Keep 30 more days
+ * button. The link itself never extends anything: mail scanners (Safe Links)
+ * open every link in an email.
+ */
+export function footageWarningEmail(v: FootageWarningInput, now: Date): EmailContent {
+  const label = typeLabel(v.type)
+  const days = daysUntil(v.footageDeleteAfter, now)
+  const when = days === 0 ? "today" : days === 1 ? "in 1 day" : `in ${days} days`
+  const subject = `Visuals Request footage deleted ${when} (${label}): ${requestName(v)}`
+  const date = footageDateLabel(v.footageDeleteAfter)
+  const size = `${v.files} ${v.files === 1 ? "file" : "files"}, ${formatBytes(v.bytes)}`
+  const lead = `The footage uploaded to a ${label.toLowerCase()} request will be deleted from the News Budget on ${date}.`
+  const keepLink = `${APP_URL}/requests/${v.id}?keep=1`
+  const keep =
+    "Download anything you still need before then. To keep it longer, open the request and choose Keep 30 more days."
+  const rows = [row("Footage", size), row("Deleted on", date)].filter((r): r is Row => r !== null)
+
+  const text =
+    `${lead}\n\n` +
+    (v.story ? `${v.story.slug}: ${v.story.budgetLine}\n\n` : `${requestDisplayName(v)}\n\n`) +
+    rows.map(rowText).join("\n") +
+    `\n\n${keep}\n\nOpen the request: ${keepLink}`
+  const html =
+    `<p>${escapeHtml(lead)}</p>` +
+    (v.story
+      ? `<p><strong>${escapeHtml(v.story.slug)}:</strong> ${escapeHtml(v.story.budgetLine)}</p>`
+      : `<p>${escapeHtml(requestDisplayName(v))}</p>`) +
+    rows.map((r) => `<p><strong>${escapeHtml(r.label)}:</strong> ${r.html}</p>`).join("") +
+    `<p>${escapeHtml(keep)}</p>` +
+    `<p><a href="${keepLink}">Open the request in the News Budget</a></p>`
   return { subject, text, html }
 }
 

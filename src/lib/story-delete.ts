@@ -6,7 +6,9 @@ import { STORY_DELETE_NOTICE_STATUSES, type DeletedStoryNotice } from "./visual-
  * Settle the visuals of stories that are about to be deleted. Visual.storyId is
  * SetNull (no cascade), so every story-delete path must call this first, inside
  * the same transaction: in-progress and delivered work survives as an unplaced
- * visual (`storyId = null`), everything else goes with the story.
+ * visual (`storyId = null`), and so does any request with uploaded footage not
+ * yet deleted (decision 8: a mistaken story delete mustn't destroy someone's
+ * footage). Everything else goes with the story.
  *
  * Returns the assignee notices (ASSIGNED / IN_PROGRESS rows with their person
  * and story) read *before* anything was deleted. Send them only after the
@@ -26,15 +28,18 @@ export async function settleVisualsForStoryDelete(
       status: true,
       person: { select: { name: true, email: true, isActive: true, isStaff: true } },
       story: { select: { id: true, slug: true, budgetLine: true } },
+      _count: { select: { files: { where: { deletedAt: null } } } },
     },
   })
+  const rows = visuals.map((v) => ({ ...v, hasFiles: v._count.files > 0 }))
+  const { deleteIds, unplaceIds } = partitionVisualsForStoryDelete(rows)
+  const kept = new Set(unplaceIds)
   const notices: DeletedStoryNotice[] = []
-  for (const v of visuals) {
+  for (const v of rows) {
     if (v.story && STORY_DELETE_NOTICE_STATUSES.includes(v.status)) {
-      notices.push({ id: v.id, type: v.type, status: v.status, person: v.person, story: v.story })
+      notices.push({ id: v.id, type: v.type, status: v.status, person: v.person, story: v.story, kept: kept.has(v.id) })
     }
   }
-  const { deleteIds, unplaceIds } = partitionVisualsForStoryDelete(visuals)
   await tx.visual.deleteMany({ where: { id: { in: deleteIds } } })
   await tx.visual.updateMany({ where: { id: { in: unplaceIds } }, data: { storyId: null } })
   return notices

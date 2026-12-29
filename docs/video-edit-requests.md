@@ -1,6 +1,6 @@
 # Video edit requests and footage uploads
 
-Source: Teresa (video editor) and Elliot, Dec 7–10. Builds on [`visual-requests-slice-3.md`](visual-requests-slice-3.md). Replaces the video team's SharePoint intake list. Status: approved Dec 22 (decisions recorded in §12). PR A (stages 1–4) merged and deployed. PR B (uploads): stages 5–6 (schema, pure core, permissions, server routes) merged and deployed with uploads off; the stage 6b App Proxy smoke test passed in production Dec 29 (§11); stage 7 (upload UI) built, in review.
+Source: Teresa (video editor) and Elliot, Dec 7–10. Builds on [`visual-requests-slice-3.md`](visual-requests-slice-3.md). Replaces the video team's SharePoint intake list. Status: approved Dec 22 (decisions recorded in §12). PR A (stages 1–4) merged and deployed. PR B (uploads): stages 5–6 (schema, pure core, permissions, server routes) merged and deployed with uploads off; the stage 6b App Proxy smoke test passed in production Dec 29 (§11); stage 7 (upload UI) approved Dec 29; stage 8 (retention, go-live) built, in review.
 
 ## Goal
 
@@ -419,7 +419,7 @@ Each stage ends with `npx tsc --noEmit`, `npm test`, `npm run lint` and `npm run
     - The resume fingerprint (`uploadFingerprint()`) includes the request id, so the same clip added to two requests isn't continued from the other request's upload.
     - "Some footage didn't finish uploading. Add the same files here to resume." is shown only to the uploader (only they can resume), for uploads not running in this tab that haven't moved for 2 minutes (`stalledOwnUploads()`), so an upload still going in another tab isn't called stopped.
     - Retries (`shouldRetryUpload()`): dropped connections (even when the browser reports offline), server errors, 423 and 429, for about 5 minutes. Not 503, 507 or other 4xx. A PATCH 409 (offset mismatch) is retried unless the request has finished.
-    - Filing form: picked files are checked against the limits at once (`checkPickedFiles()`), filed with `filesQueued`, then uploaded in the form. When all finish, the form carries on as before: the standalone form opens the request page, and the story form closes on the story page. If any file fails or is canceled, the form stops with "Go to the request page".
+    - Filing form: picked files are checked against the limits at once (`checkPickedFiles()`), filed with `filesQueued`, then uploaded in the form. When all finish, the form carries on as before: the standalone form opens the request page, and the story form closes on the story page with a "Footage uploaded" toast whose "View request" action opens the request page (stage 7 review). If any file fails or is canceled, the form stops with "Go to the request page".
     - The uploads line in emails counts finished files only (`footageSummary()`).
     - "Edit details" now passes the request's file count to the form, so a request whose only footage is uploads can be edited without a folder link.
     - Someone else's stuck unfinished upload can't be removed from the page: tus termination is uploader-only and file DELETE is finished-only. The stage 8 cron clears it after 7 days.
@@ -428,6 +428,15 @@ Each stage ends with `npx tsc --noEmit`, `npm test`, `npm run lint` and `npm run
   - Docs: CLAUDE.md, `.env.example`, `email-notifications-setup.md`, deploy notes.
   - The go-live checklist below.
   - Review point: a cron run against seeded dates in Mailpit (warn, extend, warn again, purge).
+  - **As built (Dec 29, in review):**
+    - `runFootageRetention()` (`src/lib/footage-retention-server.ts`) runs from the cron after its story steps, only while uploads are on (`footage: null` otherwise), and even if the story purge failed. Its failures never turn the cron into a 500. Response: `footage: { warned, warnFailed, purged, purgeFailed, staleUploads, orphans }`. `purgeFailed` is an addition to §8's shape, so a disk error is as visible as a mail error. Both failure lists are also logged (`[footage] …`).
+    - **Warn:** to the assignee if `notifiableEmail()` passes, otherwise the Video desk list, so a request whose assignee has left still reaches someone. `footageWarnedAt` is set only after a successful send, and only if the date hasn't changed since it was read. The subject counts the days left ("in 7 days", or fewer after a missed night) instead of always saying 7.
+    - **Purge:** per request, under the row lock that Keep also takes, the date is re-checked, then the folder is removed, then the rows are marked. A failed removal rolls back with nothing marked.
+    - **Stale uploads:** judged by the partial file's modification time. **Orphans:** cuid-named folders directly under the upload folder whose request is gone.
+    - **Setting the date on close:** in the PATCH's guarded write, plus a follow-up that sets it when an upload created between the read and the write would otherwise be left with no date.
+    - **Keep:** `POST /api/visuals/[id]/footage/extend` (`extendFootage`: assignee or elevated; `checkWriteLimit`, `requireJSON`, row lock), plus an `extendFootage` button from `availableVisualActions`. `?keep=1` scrolls to the Footage section and highlights the button; opening the link changes nothing.
+    - **Page:** `footageRetentionNotice()` shows the 60-day rule while open (when there are files), "Footage will be deleted on Feb 21, 2027" once closed, and "Footage was deleted on …" after the purge, with the rows struck through. Dates are Pacific calendar dates (`footageDateLabel()`). The purge runs on the first nightly run after the instant, so footage can go up to a day after the date shown, never before.
+    - **Story delete:** `settleVisualsForStoryDelete()` selects each row's non-deleted file count as `hasFiles`, so any request with footage is unplaced. An ASSIGNED one's notice says the request was kept with its footage and links to its page. A REQUESTED one has no assignee, so nobody is told.
 
 ## 11. Deploy and go-live
 
@@ -437,21 +446,26 @@ Each stage ends with `npx tsc --noEmit`, `npm test`, `npm run lint` and `npm run
 - Legacy VIDEO requests: one is open in production (counted before PR A). It keeps working (assign, start, deliver, notes), shows no Video edit block, and its emails have no video rows; saving "Edit details" on it asks for the Video edit fields. Tell Teresa. The count query, if needed again: `SELECT count(*) FROM "Visual" WHERE type='VIDEO' AND status IN ('REQUESTED','ASSIGNED','IN_PROGRESS')`.
 - After the deploy, an admin saves the Video card at `/admin/visual-requests` as Teresa's address only, which takes `visualrequests@oregonian.com` off it (decision 11). Then file a test Video edit request and confirm only Teresa receives it.
 
-**PR B:**
+**PR B:** stages 5–6 are already deployed (uploads off): the `db push` is done, Node was checked, and `/srv/newsbudget/uploads` exists from stage 6b. Stages 7–8 add no schema change. Go-live checklist:
 
-- One additive `db push` (the table and three columns). Then, before setting the folder:
-  - **Node ≥ 20.19 on or-newsutil2** (`@tus/server` 2.x and `@tus/file-store` require it). Check `node -v`.
-  - Create the `uploads` folder **on the mounted volume**: `sudo -u apache mkdir /srv/newsbudget/uploads` after confirming `findmnt /srv/newsbudget`.
-  - The Apache checks with Luke are done in stage 6b (below).
-  - Check that every video editor's account has an elevated role (decision 5).
-  - Set `VISUAL_UPLOAD_DIR` and restart (`sudo systemctl restart news-budget`). No rebuild is needed.
-  - **Full test through App Proxy before announcing**, beyond 6b's 200 MB script run: in the browser, upload a 2 GB file from outside the office network, reload mid-way and resume. Download it, and Download all for 3 files of more than 2 GB. If Download all is cut, see decision 9.
-  - Confirm the cron sees the folder (its response shows `footage`).
-- Tell the video team: keep originals until the request is delivered, footage is deleted 60 days after close, and "Keep 30 more days" is in the warning email.
+1. Confirm the cron entry exists and last night's log line shows a 200 response; after uploads are on, the next line should include a footage section. (The entry is `/etc/cron.d/newsbudget-purge` on or-newsutil2: nightly at 3 AM server time it calls `http://localhost:3000/news-budget/api/cron/purge-shelved` with `Authorization: Bearer $CRON_SECRET` and logs to `/var/log/newsbudget-purge.log`. It has run since August.)
+2. Deploy stages 7–8 (`npm run build`, `sudo systemctl restart news-budget`). Nothing changes yet: the Footage section and "Upload footage" appear only once uploads are on.
+3. Check that every video editor's account has an elevated role at `/admin/users` (decision 5). Otherwise they can't download an unassigned request's footage.
+4. Confirm the Video desk list at `/admin/visual-requests` (Teresa, or her distribution list). It receives warnings for unassigned requests.
+5. Confirm `findmnt /srv/newsbudget`, then set `VISUAL_UPLOAD_DIR=/srv/newsbudget/uploads` in the server `.env` and restart. No rebuild is needed. `journalctl -u news-budget` should show `[visual-uploads] uploads are on`.
+6. **Full test through App Proxy before announcing**, from outside the office network:
+   - Upload a 2 GB file in the browser, reload mid-way, and add the same file to resume.
+   - Download it, and Download all for 3 files of more than 2 GB. If Download all is cut, see decision 9.
+   - File a Video edit with files queued and check that the desk email says "Footage: being uploaded".
+7. Run the cron by hand and check that `footage` is now an object with empty `warnFailed` and `purgeFailed`. Then delete the test requests: cancel each, then delete it as an admin. The next night's cron removes their folders as orphans.
+8. Tell the video team: keep originals until the request is delivered; footage is deleted 60 days after the request closes; the warning email comes 7 days ahead, and "Keep 30 more days" is on the request page; downloads are for the requester, editor, assignee and the desk.
+
+**After go-live:** the cron's `footage` line is where trouble shows: `warnFailed` (email), `purgeFailed` (disk), and free space (`df -h /srv/newsbudget`). Uploads refuse new files below `VISUAL_UPLOAD_MIN_FREE_GB`.
 
 **PR B, server notes:**
 
 - Production is or-newsutil2: one `next start` process, run by systemd as the `news-budget` service, behind Apache and Azure App Proxy (Microsoft pre-authentication). Restart with `sudo systemctl restart news-budget`; logs with `journalctl -u news-budget`.
+- The nightly cron is `/etc/cron.d/newsbudget-purge`: at 3 AM server time it calls `http://localhost:3000/news-budget/api/cron/purge-shelved` with `Authorization: Bearer $CRON_SECRET`, logging to `/var/log/newsbudget-purge.log` (running since August). Footage retention runs inside that same call, so it needs no new entry.
 - Keep it to one process. The tus server's upload locks are in memory, so two app processes could both write the same upload.
 - The tus route (`/api/visuals/uploads`) is outside the app's auth proxy on purpose and checks the session itself. Apache needs no separate rule for it.
 
