@@ -268,6 +268,47 @@ sudo apt install -y unattended-upgrades
 sudo dpkg-reconfigure -plow unattended-upgrades
 ```
 
+## 13. Footage uploads (Video edit requests)
+
+Uploads are off until `VISUAL_UPLOAD_DIR` is set; see [`video-edit-requests.md`](video-edit-requests.md) §5–§8 and §11. They run on the newsroom server (or-newsutil2, Apache in front, behind Entra App Proxy), not this guide's generic EC2/Nginx setup.
+
+**Before turning them on:**
+
+- `node -v` is at least 20.19 (`@tus/server` 2.x and `@tus/file-store` require it).
+- The schema is pushed (`npx prisma db push`: the `VisualFile` table and three `Visual` columns, additive).
+- The volume is mounted: `findmnt /srv/newsbudget`. Then create the folder **on** it, as the app's user: `sudo -u apache mkdir /srv/newsbudget/uploads`. The app never creates this folder, so an unmounted volume turns uploads off instead of filling the root disk.
+- Run the app as a single process (pm2 fork mode, not cluster): the tus server's upload locks are in memory.
+- The tus route (`/api/visuals/uploads`) is outside the app's auth proxy on purpose and checks the session itself. Nothing in Apache should require auth separately for it.
+
+### Stage 6b: App Proxy smoke test (before the upload UI)
+
+Checks that 16 MiB chunks get through App Proxy and Apache, that a cut-off upload resumes, and that a download comes back intact. `scripts/tus-smoke-test.mjs` drives it; run it from a laptop **outside the office network**, through the App Proxy URL.
+
+1. Deploy PR B as far as stage 6, with `npx prisma db push`. Confirm `node -v` is at least 20.19.
+2. Create the uploads folder on the mounted volume (above).
+3. File a throwaway standalone Video edit request at `/requests/new`, with a footage folder link so it passes validation. Note its id (the last part of its `/requests/<id>` URL).
+4. Set `VISUAL_UPLOAD_DIR=/srv/newsbudget/uploads` in the server `.env`, then `pm2 restart` (or the deploy script's restart). No rebuild is needed. `GET <app URL>/api/visuals/uploads/config` in a signed-in browser should show `"enabled":true`.
+5. On the laptop, in a checkout of this branch with `npm install` done, make a ~200 MB test file of random data (`dd if=/dev/urandom of=test-200mb.mov bs=1m count=200`; `bs=1M` on Linux). Copy the session cookie's value from a signed-in browser (DevTools → Application → Cookies → `__Secure-next-auth.session-token`). If the browser's cookie is named `next-auth.session-token` instead, set the variable to the whole pair, `next-auth.session-token=<value>`. Then:
+
+   ```bash
+   export SMOKE_SESSION_COOKIE='<cookie value>'
+   node scripts/tus-smoke-test.mjs https://<app-proxy-host>/<base-path> <request id> ./test-200mb.mov --interrupt-after 80
+   ```
+
+   It prints each request's method, status and time, aborts after 80 MiB, and saves the upload URL in `.tus-smoke-test-200mb.mov.url`.
+6. Run it again with `--resume` instead of `--interrupt-after 80`. It must continue from the server's offset, finish, download the file back through `/api/visuals/<id>/files/<fileId>`, and print `OK: hashes match`.
+7. Note the slowest chunk's time from the summary line. If any chunk failed or came close to 80 seconds, lower `VISUAL_UPLOAD_CHUNK_MB` (and pass the same `--chunk-mb` to the script) and repeat before stage 7.
+8. Unset `VISUAL_UPLOAD_DIR`, restart, cancel the throwaway request, and remove its folder: `rm -r /srv/newsbudget/uploads/<request id>`. Sign the browser out, which ends the copied session.
+
+**Confirm with the server admin (Luke) at this point:**
+
+- Apache `LimitRequestBody` on the app's proxy location allows at least one chunk (1 GiB is the default since 2.4.53).
+- `ProxyTimeout` (or `Timeout`) is longer than the slowest chunk.
+- Apache isn't buffering request bodies before proxying: no `mod_reqtimeout` body rate low enough to cut a slow upload, and nothing like `proxy-sendchunked` / `SetEnv proxy-sendcl` that forces buffering.
+- The App Proxy application's backend timeout setting: "Default" (85 s) or "Long" (180 s).
+
+Stage 7 (the upload UI) starts only after the chunk timings and these answers are reviewed.
+
 ## Differences from Vercel Deployment
 
 | Concern | Vercel | VPS |

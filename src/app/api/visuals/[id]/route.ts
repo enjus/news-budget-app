@@ -143,6 +143,9 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
         type: true,
         description: true,
         ...videoEditSelect,
+        // Footage not yet deleted (finished or uploading): counts toward the
+        // Video edit footage rule, and blocks a type change away from VIDEO.
+        _count: { select: { files: { where: { deletedAt: null } } } },
       },
     });
     if (!existing) {
@@ -245,7 +248,10 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     // (docs/video-edit-requests.md §2): a photo request can't lose its
     // description, and a Video edit change must leave a complete Video edit.
     // PLANNED credits keep their open rules (description optional, no video fields).
-    const details = isPlanned ? null : requestDetailsPatch(existing, input);
+    const details = isPlanned ? null : requestDetailsPatch(existing, input, existing._count.files);
+    if (details?.conflict) {
+      return NextResponse.json({ error: details.conflict }, { status: 409 });
+    }
     if (details && details.problems.length > 0) {
       const fieldErrors: Record<string, string[]> = {};
       for (const p of details.problems) (fieldErrors[p.field] ??= []).push(p.message);

@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { createVisualSchema, requestVisualSchema } from "@/lib/validations";
+import { createVisualSchema, makeRequestVisualSchema } from "@/lib/validations";
+import { uploadSettings } from "@/lib/visual-uploads-server";
 import { canCreateContent } from "@/lib/utils";
 import { CREATABLE_STATUSES, canBeRequestEditor, visualRequestCreateData } from "@/lib/visual-requests";
 import { checkWriteLimit, requireJSON } from "@/lib/api-helpers";
@@ -71,7 +72,10 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const result = isRequest ? requestVisualSchema.safeParse(body) : createVisualSchema.safeParse(body);
+    // filesQueued (footage to upload right after filing) is accepted only while uploads are on.
+    const result = isRequest
+      ? makeRequestVisualSchema({ uploadsEnabled: (await uploadSettings()).enabled }).safeParse(body)
+      : createVisualSchema.safeParse(body);
 
     if (!result.success) {
       return NextResponse.json(

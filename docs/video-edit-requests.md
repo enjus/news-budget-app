@@ -1,6 +1,6 @@
 # Video edit requests and footage uploads
 
-Source: Teresa (video editor) and Elliot, Dec 7–10. Builds on [`visual-requests-slice-3.md`](visual-requests-slice-3.md). Replaces the video team's SharePoint intake list. Status: approved Dec 22 (decisions recorded in §12). PR A (stages 1–4) built, in review Dec 22; PR B (uploads) not started.
+Source: Teresa (video editor) and Elliot, Dec 7–10. Builds on [`visual-requests-slice-3.md`](visual-requests-slice-3.md). Replaces the video team's SharePoint intake list. Status: approved Dec 22 (decisions recorded in §12). PR A (stages 1–4) merged and deployed. PR B (uploads): stage 5 (schema, pure core, permissions) approved Dec 29; stage 6 (server routes) in progress.
 
 ## Goal
 
@@ -287,6 +287,7 @@ All dates come from pure, tested helpers in `visual-uploads.ts`:
    - Email the assignee, or the Video desk list (`deskRecipients("VIDEO", …)`) if unassigned.
    - Subject `Visuals Request footage deleted in 7 days (Video edit): SLUG`. The body gives the date, the file count and size, and a link to the request page.
    - Set `footageWarnedAt` only after the send.
+   - A failed send is listed in the cron's response (`footage.warnFailed`, with the request id) and logged, so email trouble is visible. The purge doesn't wait for a warning: if email keeps failing, footage is still deleted on its date rather than filling the volume (stage 5 review, Dec 29).
 2. **Purge:** `footageDeleteAfter ≤ now`, `footageDeletedAt` null.
    - Remove `<dir>/<visualId>/` from disk.
    - **Then** set `deletedAt` on its file rows and `footageDeletedAt` on the request.
@@ -297,7 +298,7 @@ All dates come from pure, tested helpers in `visual-uploads.ts`:
    - Only folder names that are valid cuids are touched.
    - Nothing outside `VISUAL_UPLOAD_DIR` is touched.
 
-The response gains `footage: { warned, purged, staleUploads, orphans }`. The sends are awaited, as the cron already does.
+The response gains `footage: { warned, warnFailed, purged, staleUploads, orphans }`. The sends are awaited, as the cron already does.
 
 **"Keep 30 more days":**
 
@@ -408,7 +409,7 @@ Each stage ends with `npx tsc --noEmit`, `npm test`, `npm run lint` and `npm run
     - `--interrupt-after <MiB>` aborts the upload at that point and exits, leaving the upload URL in a local file.
     - Running it again with `--resume` continues from the server's offset.
     - It finishes by downloading the file through `GET /api/visuals/[id]/files/[fileId]` and comparing SHA-256 hashes.
-  - **Steps**, documented in the spec and in `docs/aws-vps-deployment.md`:
+  - **Steps**, documented in the spec and in `docs/aws-vps-deployment.md` §13 (with the exact commands):
     1. Deploy PR B as far as stage 6, with `db push`. Confirm `node -v` is at least 20.19.
     2. Create the uploads folder on the mounted volume (§11).
     3. File a throwaway standalone Video edit request at `/requests/new`, with a footage folder link so it passes validation. Note its id.

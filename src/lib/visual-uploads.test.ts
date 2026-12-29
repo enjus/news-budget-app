@@ -33,6 +33,8 @@ import {
   staleUploadDue,
   orphanFolders,
   type FootageRetentionRow,
+  parseRange,
+  footageEtag,
 } from "./visual-uploads"
 
 // Real Prisma cuid()s, from the local database.
@@ -474,5 +476,49 @@ describe("orphanFolders", () => {
   it("keeps folders whose request exists", () => {
     expect(orphanFolders([VISUAL], new Set([VISUAL]))).toEqual([])
     expect(orphanFolders([], new Set([VISUAL]))).toEqual([])
+  })
+})
+
+describe("parseRange", () => {
+  const size = 1000
+
+  it("sends the whole file with no Range", () => {
+    expect(parseRange(null, size)).toEqual({ kind: "full" })
+    expect(parseRange("", size)).toEqual({ kind: "full" })
+  })
+
+  it("reads a closed, an open and a suffix range", () => {
+    expect(parseRange("bytes=0-499", size)).toEqual({ kind: "partial", start: 0, end: 499 })
+    expect(parseRange("bytes=500-", size)).toEqual({ kind: "partial", start: 500, end: 999 })
+    expect(parseRange("bytes=-200", size)).toEqual({ kind: "partial", start: 800, end: 999 })
+  })
+
+  it("clamps an end past the file, and a suffix longer than it", () => {
+    expect(parseRange("bytes=900-5000", size)).toEqual({ kind: "partial", start: 900, end: 999 })
+    expect(parseRange("bytes=-5000", size)).toEqual({ kind: "partial", start: 0, end: 999 })
+  })
+
+  it("refuses a start at or past the end, and an empty suffix", () => {
+    expect(parseRange("bytes=1000-", size)).toEqual({ kind: "unsatisfiable" })
+    expect(parseRange("bytes=-0", size)).toEqual({ kind: "unsatisfiable" })
+  })
+
+  it("ignores what it doesn't serve: several ranges, other units, junk, backwards ranges", () => {
+    for (const h of ["bytes=0-1,5-6", "items=0-5", "bytes=abc", "bytes=-", "bytes=500-100", "0-100"]) {
+      expect(parseRange(h, size), h).toEqual({ kind: "full" })
+    }
+  })
+
+  it("handles files past 4 GB", () => {
+    const big = 6 * GIB
+    expect(parseRange(`bytes=${5 * GIB}-`, big)).toEqual({ kind: "partial", start: 5 * GIB, end: big - 1 })
+  })
+
+  it("honors If-Range only when it matches the file's ETag", () => {
+    const etag = footageEtag(FILE, size)
+    expect(etag).toBe(`"${FILE}-1000"`)
+    expect(parseRange("bytes=0-9", size, { ifRange: etag, etag })).toEqual({ kind: "partial", start: 0, end: 9 })
+    expect(parseRange("bytes=0-9", size, { ifRange: '"other"', etag })).toEqual({ kind: "full" })
+    expect(parseRange("bytes=0-9", size, { ifRange: "Wed, 21 Oct 2015 07:28:00 GMT", etag })).toEqual({ kind: "full" })
   })
 })

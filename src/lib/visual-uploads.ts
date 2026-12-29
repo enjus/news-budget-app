@@ -459,3 +459,49 @@ export function staleUploadDue(
 export function orphanFolders(folderNames: readonly string[], existingVisualIds: ReadonlySet<string>): string[] {
   return folderNames.filter((name) => isCuid(name) && !existingVisualIds.has(name))
 }
+
+// ─── Downloads ────────────────────────────────────────────────────────────────
+
+export type ByteRange =
+  /** Send the whole file (no Range, one we don't serve, or an If-Range that no longer matches). */
+  | { kind: "full" }
+  /** Send bytes start..end inclusive, as a 206. */
+  | { kind: "partial"; start: number; end: number }
+  /** 416, with `Content-Range: bytes *\/size`. */
+  | { kind: "unsatisfiable" }
+
+/**
+ * Reads a download's `Range` header against the file's size, so browsers and
+ * download managers can resume a big file. One range only: `bytes=a-b`,
+ * `bytes=a-` and the suffix form `bytes=-n`. Multiple ranges, other units and
+ * malformed headers are ignored (the whole file, as RFC 9110 allows). `ifRange`
+ * is the request's If-Range and `etag` the file's: if they differ, the file
+ * may have changed, so the whole file is sent.
+ */
+export function parseRange(
+  header: string | null | undefined,
+  size: number,
+  { ifRange, etag }: { ifRange?: string | null; etag?: string } = {},
+): ByteRange {
+  const raw = (header ?? "").trim()
+  if (raw === "") return { kind: "full" }
+  if (ifRange && ifRange.trim() !== etag) return { kind: "full" }
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(raw)
+  if (!m || (m[1] === "" && m[2] === "")) return { kind: "full" }
+  if (m[1] === "") {
+    // Suffix: the last n bytes.
+    const n = Number(m[2])
+    if (n === 0 || size === 0) return { kind: "unsatisfiable" }
+    return { kind: "partial", start: Math.max(0, size - n), end: size - 1 }
+  }
+  const start = Number(m[1])
+  const end = m[2] === "" ? size - 1 : Math.min(Number(m[2]), size - 1)
+  if (!Number.isSafeInteger(start) || start >= size) return { kind: "unsatisfiable" }
+  if (end < start) return { kind: "full" }
+  return { kind: "partial", start, end }
+}
+
+/** A finished file's validator for If-Range: its id and size never change once it's complete. */
+export function footageEtag(fileId: string, size: number): string {
+  return `"${fileId}-${size}"`
+}
