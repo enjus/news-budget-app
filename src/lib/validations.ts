@@ -698,28 +698,41 @@ const visualRequestDetails = {
  * visuals desk reads before anything else, so it can't be blank. A Video edit
  * is the exception: its suggested headline stands in (decision 2, Dec 22).
  * That rule and the Video edit rules are videoEditProblems()'s.
+ *
+ * `uploadsEnabled` is the server's upload setting at request time
+ * (docs/video-edit-requests.md §5), so this is built per request:
+ * `filesQueued` ("files will be uploaded right after filing") counts as
+ * footage for a Video edit only when uploads are on, and is refused otherwise
+ * or on any other type.
  */
-export const requestVisualSchema = z
-  .object({
-    status: z.literal("REQUESTED"),
-    type: VisualTypeEnum,
-    description: z.string().trim().max(500).nullable().optional(),
-    priority: VisualPriorityEnum.default("NORMAL"),
-    // "Files will be uploaded right after filing": counts as footage for a
-    // Video edit. Refused until footage uploads ship (PR B); the route will
-    // then accept it only when uploads are enabled on the server.
-    filesQueued: z.boolean().optional(),
-    ...visualRequestDetails,
-  })
-  .superRefine((v, ctx) => {
-    // Queued files don't count while they're refused, so the footage rule still applies.
-    for (const p of videoEditProblems({ ...v, filesQueued: false })) {
-      ctx.addIssue({ code: "custom", path: [p.field], message: p.message });
-    }
-    if (v.filesQueued) {
-      ctx.addIssue({ code: "custom", path: ["filesQueued"], message: "Footage uploads aren't available yet" });
-    }
-  });
+export function makeRequestVisualSchema({ uploadsEnabled }: { uploadsEnabled: boolean }) {
+  return z
+    .object({
+      status: z.literal("REQUESTED"),
+      type: VisualTypeEnum,
+      description: z.string().trim().max(500).nullable().optional(),
+      priority: VisualPriorityEnum.default("NORMAL"),
+      filesQueued: z.boolean().optional(),
+      ...visualRequestDetails,
+    })
+    .superRefine((v, ctx) => {
+      let queued = v.filesQueued === true
+      if (queued && v.type !== "VIDEO") {
+        ctx.addIssue({ code: "custom", path: ["filesQueued"], message: "Footage uploads are only for Video edit requests" });
+        queued = false;
+      } else if (queued && !uploadsEnabled) {
+        ctx.addIssue({ code: "custom", path: ["filesQueued"], message: "Footage uploads aren't available right now" });
+        queued = false;
+      }
+      // Refused queued files don't count, so the footage rule still applies.
+      for (const p of videoEditProblems({ ...v, filesQueued: queued })) {
+        ctx.addIssue({ code: "custom", path: [p.field], message: p.message });
+      }
+    });
+}
+
+/** The filing schema with uploads off. The routes use this until they read the upload setting (PR B, stage 6). */
+export const requestVisualSchema = makeRequestVisualSchema({ uploadsEnabled: false });
 
 /**
  * PATCH body. Spelled out rather than `createVisualSchema.partial()`: Zod v4's

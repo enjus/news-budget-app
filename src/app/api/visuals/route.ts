@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { requestVisualSchema } from "@/lib/validations";
+import { makeRequestVisualSchema } from "@/lib/validations";
+import { uploadSettings } from "@/lib/visual-uploads-server";
 import { canCreateContent } from "@/lib/utils";
 import { checkReadLimit, checkWriteLimit, requireJSON } from "@/lib/api-helpers";
 import { canBeRequestEditor, visualRequestCreateData } from "@/lib/visual-requests";
@@ -110,7 +111,9 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const result = requestVisualSchema.safeParse(body);
+    // filesQueued (footage to upload right after filing) is accepted only while uploads are on.
+    const { enabled: uploadsEnabled } = await uploadSettings();
+    const result = makeRequestVisualSchema({ uploadsEnabled }).safeParse(body);
     if (!result.success) {
       return NextResponse.json(
         { error: "Validation failed", fieldErrors: result.error.flatten().fieldErrors },

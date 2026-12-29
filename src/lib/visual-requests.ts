@@ -2,7 +2,7 @@
 // check for Visual rows. Pure functions only — see docs/visual-requests-slice-1.md.
 // The status sets and transition table are in ./visual-statuses (re-exported here).
 import { canCreateContent, hasAdminAccess, hasElevatedAccess } from "./utils"
-import { canTransition, isAttachableStatus, isTerminalStatus } from "./visual-statuses"
+import { OPEN_REQUEST_STATUSES, canTransition, isAttachableStatus, isTerminalStatus } from "./visual-statuses"
 import { visualTypeLabel } from "./visual-types"
 
 export * from "./visual-statuses"
@@ -20,6 +20,12 @@ export type VisualAction =
   | "release"  // ASSIGNED → REQUESTED: the assignee hands it back to the queue
   | "deskNote" // set or edit the desk note (Ryan, Dec 2): the desk or the assignee, until finished
   | "deliveredLink" // add or fix the finished-work link on a DELIVERED request (Dec 22)
+  // Footage on a Video edit request (docs/video-edit-requests.md §5). These read
+  // the target's optional type, editorId and footage dates.
+  | "upload"          // start an upload (the caller also checks uploads are enabled)
+  | "downloadFootage" // one file (pass it) or Download all (don't)
+  | "deleteFile"      // pass the file: its uploader may delete it too
+  | "extendFootage"   // "Keep 30 more days" on a closed request
 
 export interface VisualActor {
   role: string
@@ -32,6 +38,19 @@ export interface VisualPermissionTarget {
   status: string
   personId: string | null
   requestedById: string | null
+  /** Read by the footage actions only. Missing means "no": no type isn't a Video edit, no editorId isn't the editor. */
+  type?: string
+  editorId?: string | null
+  footageDeleteAfter?: Date | string | null
+  footageDeletedAt?: Date | string | null
+}
+
+/** One uploaded file, as "downloadFootage" (a single file) and "deleteFile" read it. */
+export interface FootageFileTarget {
+  uploadedById: string | null
+  /** UPLOADING | COMPLETE */
+  status: string
+  deletedAt: Date | string | null
 }
 
 /**
@@ -45,14 +64,31 @@ export interface VisualPermissionTarget {
  * Elevated roles may assign anyone. Anyone else may only *claim*: assign an
  * unassigned REQUESTED request to themselves. So a non-elevated assignee can't
  * hand a request to a colleague; they release it instead.
+ *
+ * "downloadFootage" and "deleteFile" take the file instead: downloading one
+ * file needs it finished and not deleted, and its uploader may delete it.
  */
+export function canActOnVisual(
+  actor: VisualActor,
+  visual: VisualPermissionTarget,
+  action: "downloadFootage" | "deleteFile",
+  file?: FootageFileTarget,
+): boolean
 export function canActOnVisual(
   actor: VisualActor,
   visual: VisualPermissionTarget,
   action: VisualAction,
   targetPersonId?: string | null,
+): boolean
+export function canActOnVisual(
+  actor: VisualActor,
+  visual: VisualPermissionTarget,
+  action: VisualAction,
+  extra?: string | null | FootageFileTarget,
 ): boolean {
   if (!canCreateContent(actor.role)) return false
+  const targetPersonId = typeof extra === "string" || extra === null ? extra : undefined
+  const file = typeof extra === "object" && extra !== null ? extra : undefined
 
   if (visual.status === "PLANNED") {
     return action === "update" || action === "assign" || action === "delete"
@@ -60,6 +96,7 @@ export function canActOnVisual(
 
   const isAssignee = actor.personId !== null && visual.personId === actor.personId
   const isRequester = actor.personId !== null && visual.requestedById === actor.personId
+  const isEditor = actor.personId !== null && visual.editorId === actor.personId
 
   switch (action) {
     case "update":
@@ -102,6 +139,33 @@ export function canActOnVisual(
       // Exempt from the finished-request lock, like attach. Setting it while
       // marking delivered is part of "advance", not this.
       return visual.status === "DELIVERED" && (isAssignee || hasElevatedAccess(actor.role))
+    case "upload":
+      // Video edit only (decision 3), until the request is finished (decision 14).
+      return (
+        visual.type === "VIDEO" &&
+        (OPEN_REQUEST_STATUSES as readonly string[]).includes(visual.status) &&
+        (isRequester || isEditor || isAssignee || hasElevatedAccess(actor.role))
+      )
+    case "downloadFootage":
+      // Narrower than the request, which anyone signed in can read (decision 5):
+      // the people on it and the desk. Any status, until the purge.
+      if (visual.footageDeletedAt) return false
+      if (file && (file.deletedAt || file.status !== "COMPLETE")) return false
+      return isRequester || isEditor || isAssignee || hasElevatedAccess(actor.role)
+    case "deleteFile": {
+      // Decision 14. Locked once finished: the retention purge takes it from there.
+      if (isTerminalStatus(visual.status) || file?.deletedAt) return false
+      const isUploader = actor.personId !== null && file?.uploadedById === actor.personId
+      return isUploader || isAssignee || hasElevatedAccess(actor.role)
+    }
+    case "extendFootage":
+      // "Keep 30 more days" (§8): closed, a delete date set, not yet deleted.
+      return (
+        isTerminalStatus(visual.status) &&
+        !!visual.footageDeleteAfter &&
+        !visual.footageDeletedAt &&
+        (isAssignee || hasElevatedAccess(actor.role))
+      )
   }
 }
 
@@ -548,6 +612,8 @@ export interface RequestDetailsPatch {
   description: string | null | undefined
   /** All nine Video edit columns to write, or null to leave them alone. */
   videoColumns: VideoEditColumns | null
+  /** A 409 to return instead of writing: the type can't change away from Video edit while it has files. */
+  conflict: string | null
 }
 
 /**
@@ -567,7 +633,9 @@ export interface RequestDetailsPatch {
  * When the video rules apply, or the type changes, all nine columns are
  * rewritten from the merged state through videoEditColumns(): a type change
  * away from VIDEO clears them, and a Yes answer clears the No-branch answers.
- * `fileCount` is the request's uploaded files (zero until uploads ship).
+ * `fileCount` is the request's files not deleted (finished or uploading). While
+ * there are any, changing the type away from VIDEO is a `conflict` (409): the
+ * footage would be stranded on a type that can't show it.
  */
 export function requestDetailsPatch(
   existing: { type: string; description: string | null } & VideoEditFields,
@@ -597,6 +665,8 @@ export function requestDetailsPatch(
     problems,
     description: input.description === undefined ? undefined : trimOrNull(input.description),
     videoColumns: checkVideo || typeChanged ? videoEditColumns(merged) : null,
+    conflict:
+      typeChanged && existing.type === "VIDEO" && fileCount > 0 ? "Remove the uploaded footage first" : null,
   }
 }
 

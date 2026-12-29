@@ -1,6 +1,6 @@
 # Video edit requests and footage uploads
 
-Source: Teresa (video editor) and Elliot, Dec 7–10. Builds on [`visual-requests-slice-3.md`](visual-requests-slice-3.md). Replaces the video team's SharePoint intake list. Status: approved Dec 22 (decisions recorded in §12). PR A (stages 1–4) built, in review Dec 22; PR B (uploads) not started.
+Source: Teresa (video editor) and Elliot, Dec 7–10. Builds on [`visual-requests-slice-3.md`](visual-requests-slice-3.md). Replaces the video team's SharePoint intake list. Status: approved Dec 22 (decisions recorded in §12). PR A (stages 1–4) merged and deployed. PR B (uploads): stage 5 (schema, pure core, permissions) approved Dec 29; stage 6 (server routes) in progress.
 
 ## Goal
 
@@ -260,9 +260,13 @@ Alternatives:
   - Sent as `Content-Type: application/octet-stream` and `Content-Disposition: attachment` with an RFC 5987 `filename*` from a pure `contentDisposition(filename)`.
   - Never inline, so an uploaded `.html` or `.svg` can't run in the app's origin. `nosniff` is already set globally.
   - **Supports `Range`**, so browsers and download managers can resume a large download that gets cut.
+  - **No `Content-Length`** (accepted at stage 6 review, Dec 29). Next 16 strips it from every route handler's response and sends the body chunked, so browsers show the download without a total size or time left. Range, `Content-Range` and resuming still work (tested with `curl -C -`).
+    - *Later option, not built:* Apache `mod_xsendfile`. The route would check `downloadFootage` as now, then answer with an `X-Sendfile` header naming the file, and Apache would send it itself with `Content-Length` and Range. Needs the module installed and `XSendFilePath /srv/newsbudget/uploads` set on or-newsutil2.
   - The file is read from `<dir>/<visualId>/<fileId>`, built only from database ids, never from the filename.
 - **`GET /api/visuals/[id]/files/zip`**: "Download all", a streamed zip.
-  - Uses `archiver` in **store mode** (no compression: video doesn't compress, and store mode keeps the server's CPU idle) with **ZIP64**, because entries and archives go past 4 GB.
+  - Uses `archiver` in **store mode** (no compression: video doesn't compress, and store mode keeps the server's CPU idle).
+  - **ZIP64 is automatic, not forced** (stage 6 review, Dec 29): archiver adds it where an entry's size or the archive's offsets pass 4 GB. Forcing it broke macOS's Archive Utility for any archive with an entry of 2 GB or more; with automatic ZIP64, Archive Utility, `ditto` and `unzip` all open archives over 4 GB.
+  - **Known edge case, accepted:** a single file between 4 and 5 GB makes an archive Archive Utility (double-click on a Mac) won't open, because a streamed entry that size records its size only after the data. `unzip`, 7-Zip and The Unarchiver open it, and per-file download always works. Setting `VISUAL_UPLOAD_MAX_FILE_GB` below 4 would remove the case.
   - Entry names come from a pure `zipEntryNames(files)`: strips paths, and turns duplicates into "clip (2).mp4".
   - A streamed zip has no `Content-Length` and can't be resumed. Decision 9 covers the risk.
 - **`DELETE /api/visuals/[id]/files/[fileId]`**: removes a completed file (`deleteFile` permission).
@@ -287,6 +291,7 @@ All dates come from pure, tested helpers in `visual-uploads.ts`:
    - Email the assignee, or the Video desk list (`deskRecipients("VIDEO", …)`) if unassigned.
    - Subject `Visuals Request footage deleted in 7 days (Video edit): SLUG`. The body gives the date, the file count and size, and a link to the request page.
    - Set `footageWarnedAt` only after the send.
+   - A failed send is listed in the cron's response (`footage.warnFailed`, with the request id) and logged, so email trouble is visible. The purge doesn't wait for a warning: if email keeps failing, footage is still deleted on its date rather than filling the volume (stage 5 review, Dec 29).
 2. **Purge:** `footageDeleteAfter ≤ now`, `footageDeletedAt` null.
    - Remove `<dir>/<visualId>/` from disk.
    - **Then** set `deletedAt` on its file rows and `footageDeletedAt` on the request.
@@ -297,7 +302,7 @@ All dates come from pure, tested helpers in `visual-uploads.ts`:
    - Only folder names that are valid cuids are touched.
    - Nothing outside `VISUAL_UPLOAD_DIR` is touched.
 
-The response gains `footage: { warned, purged, staleUploads, orphans }`. The sends are awaited, as the cron already does.
+The response gains `footage: { warned, warnFailed, purged, staleUploads, orphans }`. The sends are awaited, as the cron already does.
 
 **"Keep 30 more days":**
 
@@ -400,28 +405,8 @@ Each stage ends with `npx tsc --noEmit`, `npm test`, `npm run lint` and `npm run
   - Manual, locally: a 6 GB file refused, a 2 GB file uploaded, interrupted (kill the connection mid-chunk) and resumed; downloaded with Range; zipped with 3 files including a duplicate name.
   - Review point: the auth path outside the proxy.
 - **Stage 6b: App Proxy smoke test, before stage 7.** PR B goes to production with stages 5–6 only, uploads off. There's no UI yet, so the routes are exercised with a script.
-  - **The script:** `scripts/tus-smoke-test.mjs`, checked into the repo.
-    - Node, using `tus-js-client`, which is already a dependency by then.
-    - Arguments: the app's base URL (the real App Proxy URL with `BASE_PATH`), a request id, a file path, and the chunk size (default 16 MiB).
-    - It authenticates with a session cookie from an env var (`SMOKE_SESSION_COOKIE`, copied from a signed-in browser's `next-auth.session-token`), never a password.
-    - It prints each chunk's duration and HTTP status.
-    - `--interrupt-after <MiB>` aborts the upload at that point and exits, leaving the upload URL in a local file.
-    - Running it again with `--resume` continues from the server's offset.
-    - It finishes by downloading the file through `GET /api/visuals/[id]/files/[fileId]` and comparing SHA-256 hashes.
-  - **Steps**, documented in the spec and in `docs/aws-vps-deployment.md`:
-    1. Deploy PR B as far as stage 6, with `db push`. Confirm `node -v` is at least 20.19.
-    2. Create the uploads folder on the mounted volume (§11).
-    3. File a throwaway standalone Video edit request at `/requests/new`, with a footage folder link so it passes validation. Note its id.
-    4. Set `VISUAL_UPLOAD_DIR` in the server `.env`, then `pm2 restart` (or the deploy script's restart).
-    5. From outside the office network, through the App Proxy URL, upload a ~200 MB test file: `node scripts/tus-smoke-test.mjs <url> <id> ./test-200mb.mov --interrupt-after 80`.
-    6. Then run it again with `--resume`. It must finish, and the hashes must match.
-    7. Note the slowest chunk's time. If any chunk was cut or came close to 80 seconds, lower `VISUAL_UPLOAD_CHUNK_MB` before stage 7.
-    8. Unset `VISUAL_UPLOAD_DIR`, restart, cancel the throwaway request, and remove its folder (`rm -r /srv/newsbudget/uploads/<id>`).
-  - **Confirm with Luke at this point** (the server admin):
-    - Apache `LimitRequestBody` on the app's proxy location allows at least one chunk (1 GiB is the default since 2.4.53).
-    - `ProxyTimeout` (or `Timeout`) is longer than the slowest chunk.
-    - Apache isn't buffering request bodies to disk or memory before proxying. No `mod_reqtimeout` body rate is low enough to cut a slow upload, and nothing like `proxy-sendchunked`/`SetEnv proxy-sendcl` forces buffering.
-    - The App Proxy app's backend timeout setting: "Default" (85 s) or "Long" (180 s).
+  - **The script:** `scripts/tus-smoke-test.mjs`. It uploads a test file through the App Proxy URL with tus, printing each chunk's time and status, can cut the upload off and resume it, and downloads the file back to compare SHA-256 hashes. Production has Microsoft pre-authentication in front, so a script can't sign in: it borrows a signed-in browser's cookies, passed in an environment variable (`SMOKE_COOKIE_HEADER`), never a password or a command-line argument.
+  - **The steps, the cookie instructions and the questions for Luke** are in §11, "PR B, stage 6b: App Proxy smoke test".
   - Review point: the chunk timings and Luke's answers. Stage 7 starts only after this.
 - **Stage 7: upload UI.**
   - The Footage section on the request page (upload, progress, resume, list, download, Download all, delete).
@@ -446,12 +431,58 @@ Each stage ends with `npx tsc --noEmit`, `npm test`, `npm run lint` and `npm run
 - One additive `db push` (the table and three columns). Then, before setting the folder:
   - **Node ≥ 20.19 on or-newsutil2** (`@tus/server` 2.x and `@tus/file-store` require it). Check `node -v`.
   - Create the `uploads` folder **on the mounted volume**: `sudo -u apache mkdir /srv/newsbudget/uploads` after confirming `findmnt /srv/newsbudget`.
-  - The Apache checks with Luke are done in stage 6b.
+  - The Apache checks with Luke are done in stage 6b (below).
   - Check that every video editor's account has an elevated role (decision 5).
-  - Set `VISUAL_UPLOAD_DIR` and restart. No rebuild is needed.
+  - Set `VISUAL_UPLOAD_DIR` and restart (`sudo systemctl restart news-budget`). No rebuild is needed.
   - **Full test through App Proxy before announcing**, beyond 6b's 200 MB script run: in the browser, upload a 2 GB file from outside the office network, reload mid-way and resume. Download it, and Download all for 3 files of more than 2 GB. If Download all is cut, see decision 9.
   - Confirm the cron sees the folder (its response shows `footage`).
 - Tell the video team: keep originals until the request is delivered, footage is deleted 60 days after close, and "Keep 30 more days" is in the warning email.
+
+**PR B, server notes:**
+
+- Production is or-newsutil2: one `next start` process, run by systemd as the `news-budget` service, behind Apache and Azure App Proxy (Microsoft pre-authentication). Restart with `sudo systemctl restart news-budget`; logs with `journalctl -u news-budget`.
+- Keep it to one process. The tus server's upload locks are in memory, so two app processes could both write the same upload.
+- The tus route (`/api/visuals/uploads`) is outside the app's auth proxy on purpose and checks the session itself. Apache needs no separate rule for it.
+
+**PR B, stage 6b: App Proxy smoke test** (before stage 7):
+
+Checks that 16 MiB chunks get through App Proxy and Apache, that a cut-off upload resumes, and that a download comes back intact. Run `scripts/tus-smoke-test.mjs` from a Mac **outside the office network**, in a checkout of the branch with `npm install` done, through the App Proxy URL `https://ornews-advancelocal.msappproxy.net` (plus `BASE_PATH`, if the app is served under one).
+
+1. Deploy PR B as far as stage 6, with `npx prisma db push`. Confirm `node -v` on or-newsutil2 is at least 20.19.
+2. Create the uploads folder on the mounted volume: `findmnt /srv/newsbudget`, then `sudo -u apache mkdir /srv/newsbudget/uploads`.
+3. File a throwaway standalone Video edit request at `/requests/new`, with a footage folder link so it passes validation. Note its id, the last part of its `/requests/<id>` address.
+4. Set `VISUAL_UPLOAD_DIR=/srv/newsbudget/uploads` in the server `.env`, then `sudo systemctl restart news-budget`. No rebuild is needed. In a signed-in browser, `<app URL>/api/visuals/uploads/config` should show `"enabled":true`.
+5. **Copy the browser's cookies.** The script needs two sets: App Proxy's (Microsoft pre-authentication) and the app's own session.
+   1. In Chrome, open the app through `https://ornews-advancelocal.msappproxy.net/...` and sign in (Microsoft, then the app if it asks).
+   2. Open DevTools (⌥⌘I) → **Application** → **Storage** → **Cookies** → `https://ornews-advancelocal.msappproxy.net`.
+   3. Copy the **Name** and **Value** of each of these, double-clicking the Value cell to select all of it:
+      - every cookie whose name starts with `AzureAppProxy` (for example `AzureAppProxyAccessCookie_<id>_1.3`; there may be more than one), and
+      - `__Secure-next-auth.session-token`, or `next-auth.session-token` if that's the name shown. A long session may be split into `…session-token.0`, `…session-token.1` and so on: copy all of them.
+   4. Join them into one line, `name=value` pairs separated by `; `:
+      `AzureAppProxyAccessCookie_<id>_1.3=<value>; __Secure-next-auth.session-token=<value>`
+   5. In the Terminal window you'll run the script from, put the line in the environment without it reaching your shell history. Run `read -rs SMOKE_COOKIE_HEADER && export SMOKE_COOKIE_HEADER`, paste the line, and press Return (nothing is shown).
+
+   These cookies are a live sign-in: don't paste them into chat, a ticket or a file in the repo. Step 9 ends them.
+6. Make a ~200 MB test file of random data and start the upload, cutting it off after 80 MiB:
+
+   ```bash
+   dd if=/dev/urandom of=test-200mb.mov bs=1m count=200
+   node scripts/tus-smoke-test.mjs https://ornews-advancelocal.msappproxy.net <request id> ./test-200mb.mov --interrupt-after 80
+   ```
+
+   It prints each request's method, status and time, aborts after 80 MiB, and saves the upload URL in `.tus-smoke-test-200mb.mov.url`. If it says it was sent to `login.microsoftonline.com`, the App Proxy cookies are missing or expired: copy them again (step 5).
+7. Run the same command with `--resume` instead of `--interrupt-after 80`. It must continue from the server's offset, finish, download the file back through `/api/visuals/<id>/files/<fileId>`, and print `OK: hashes match`.
+8. Note the slowest chunk's time from the summary line. If any chunk failed or came close to 80 seconds, lower `VISUAL_UPLOAD_CHUNK_MB` on the server (restart), pass the same `--chunk-mb` to the script, and repeat before stage 7.
+9. Clean up: unset `VISUAL_UPLOAD_DIR` and restart; cancel the throwaway request; `rm -r /srv/newsbudget/uploads/<request id>`; `unset SMOKE_COOKIE_HEADER` in Terminal; and sign out of the app in Chrome, which ends the copied session.
+
+**Confirm with Luke** (the server admin) at this point:
+
+- Apache `LimitRequestBody` on the app's proxy location allows at least one chunk (1 GiB is the default since 2.4.53).
+- `ProxyTimeout` (or `Timeout`) is longer than the slowest chunk.
+- Apache isn't buffering request bodies before proxying: no `mod_reqtimeout` body rate low enough to cut a slow upload, and nothing like `proxy-sendchunked` / `SetEnv proxy-sendcl` that forces buffering.
+- The App Proxy application's backend timeout setting: "Default" (85 s) or "Long" (180 s).
+
+Stage 7 starts only after the chunk timings and these answers are reviewed.
 
 ## 12. Decisions (confirmed Dec 22)
 

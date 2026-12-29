@@ -5,6 +5,7 @@ import {
   createVideoSchema,
   createVisualSchema,
   requestVisualSchema,
+  makeRequestVisualSchema,
   rosterLocationSchema,
   updatePersonSchema,
   updateRosterProfileSchema,
@@ -361,11 +362,44 @@ describe("requestVisualSchema: Video edit", () => {
     expect(requestVisualSchema.safeParse({ ...video, videoHeadline: "x".repeat(100) }).success).toBe(true)
   })
 
-  it("refuses filesQueued until footage uploads ship, and doesn't count it as footage", () => {
+  it("refuses filesQueued when uploads are off, and doesn't count it as footage", () => {
     const errors = fieldErrors({ ...video, footageUrl: null, filesQueued: true })
-    expect(errors.filesQueued).toEqual(["Footage uploads aren't available yet"])
+    expect(errors.filesQueued).toEqual(["Footage uploads aren't available right now"])
     expect(errors.footage).toBeTruthy()
     expect(requestVisualSchema.safeParse({ ...video, filesQueued: false }).success).toBe(true)
+    // The exported schema is the uploads-off one.
+    const off = makeRequestVisualSchema({ uploadsEnabled: false }).safeParse({ ...video, footageUrl: null, filesQueued: true })
+    expect(off.success).toBe(false)
+  })
+
+  describe("with uploads enabled", () => {
+    const on = makeRequestVisualSchema({ uploadsEnabled: true })
+    const errorsOn = (body: Record<string, unknown>): Record<string, string[] | undefined> => {
+      const r = on.safeParse(body)
+      return r.success ? {} : r.error.flatten().fieldErrors
+    }
+
+    it("accepts filesQueued as the Video edit's only footage", () => {
+      const r = on.safeParse({ ...video, footageUrl: null, filesQueued: true })
+      expect(r.success).toBe(true)
+      if (r.success) expect(r.data.filesQueued).toBe(true)
+    })
+
+    it("still needs footage when nothing is queued", () => {
+      expect(errorsOn({ ...video, footageUrl: null, filesQueued: false }).footage).toBeTruthy()
+      expect(errorsOn({ ...video, footageUrl: null }).footage).toBeTruthy()
+    })
+
+    it("refuses filesQueued on other types: uploads are Video edit only (decision 3)", () => {
+      const errors = errorsOn({ status: "REQUESTED", type: "PHOTO", description: "Portrait", filesQueued: true })
+      expect(errors.filesQueued).toEqual(["Footage uploads are only for Video edit requests"])
+      expect(on.safeParse({ status: "REQUESTED", type: "PHOTO", description: "Portrait", filesQueued: false }).success).toBe(true)
+    })
+
+    it("leaves every other rule as it is", () => {
+      expect(errorsOn({ ...video, filesQueued: true, videoHeadline: "" }).videoHeadline).toEqual(["Add a suggested headline"])
+      expect(errorsOn({ status: "REQUESTED", type: "PHOTO" }).description).toEqual(["Describe what you need"])
+    })
   })
 
   it("ignores video fields on other types (the create mapping stores them as null)", () => {

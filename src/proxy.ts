@@ -29,8 +29,14 @@ export default async function proxy(req: NextRequest) {
 export const config = {
   // "/" is listed on its own because the catch-all pattern doesn't match the
   // bare basePath root (e.g. /news-budget) when BASE_PATH is set.
+  //
+  // api/visuals/uploads (the tus footage endpoint and its config) is left out
+  // on purpose: the proxy buffers request bodies and silently truncates them at
+  // 10 MB (proxyClientMaxBodySize), which would corrupt every 16 MiB chunk.
+  // Those routes check the session themselves (uploadRouteSession() in
+  // src/lib/visual-uploads-server.ts), rejecting `revoked` tokens like this does.
   matcher: [
     "/",
-    "/((?!login(?:/|$)|api/auth/|api/cron/|_next/static|_next/image|favicon\\.ico|icon\\.png).*)",
+    "/((?!login(?:/|$)|api/auth/|api/cron/|api/visuals/uploads(?:/|$)|_next/static|_next/image|favicon\\.ico|icon\\.png).*)",
   ],
 }
