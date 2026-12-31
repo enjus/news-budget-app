@@ -3,7 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { createAssignmentSchema } from "@/lib/validations";
-import { canCreateContent, displayName } from "@/lib/utils";
+import { canCreateContent } from "@/lib/utils";
+import { assigneeName } from "@/lib/guests";
 import { checkWriteLimit, prismaErrorCode } from "@/lib/api-helpers";
 
 export const dynamic = 'force-dynamic'
@@ -56,14 +57,14 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const { personId, role } = result.data;
+    const { personId, guestName, role } = result.data;
 
     const story = await prisma.story.findUnique({
       where: { id: storyId },
       select: {
         pitchedAt: true,
         // Only used for the single-claimant 409 message below, on a pitch.
-        assignments: { select: { personId: true, person: { select: { name: true } } } },
+        assignments: { select: { guestName: true, person: { select: { name: true } } } },
       },
     });
     if (!story) {
@@ -76,18 +77,37 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     // read assignments[0] as "the" claimant).
     if (story.pitchedAt && story.assignments.length > 0) {
       return NextResponse.json(
-        { error: `Already claimed by ${displayName(story.assignments[0].person.name)}` },
+        { error: `Already claimed by ${assigneeName(story.assignments[0])}` },
         { status: 409 }
       );
     }
 
-    const person = await prisma.person.findUnique({ where: { id: personId } });
-    if (!person) {
-      return NextResponse.json({ error: "Person not found" }, { status: 404 });
+    if (story.pitchedAt && guestName !== undefined) {
+      return NextResponse.json({ error: "A guest can't claim a pitch" }, { status: 400 });
+    }
+
+    if (guestName !== undefined) {
+      // Checked here rather than by a unique index, which `prisma db push`
+      // won't add without --accept-data-loss.
+      const existing = await prisma.storyAssignment.findFirst({
+        where: { storyId, role, guestName: { equals: guestName, mode: "insensitive" } },
+        select: { id: true },
+      });
+      if (existing) {
+        return NextResponse.json(
+          { error: "This guest already has that role assigned to this story" },
+          { status: 409 }
+        );
+      }
+    } else {
+      const person = await prisma.person.findUnique({ where: { id: personId } });
+      if (!person) {
+        return NextResponse.json({ error: "Person not found" }, { status: 404 });
+      }
     }
 
     const assignment = await prisma.storyAssignment.create({
-      data: { storyId, personId, role },
+      data: { storyId, personId, guestName, role },
       include: { person: true },
     });
 
@@ -118,10 +138,12 @@ export async function DELETE(request: NextRequest, { params }: RouteContext) {
     const { searchParams } = new URL(request.url);
     const personId = searchParams.get("personId");
     const role = searchParams.get("role");
+    // A guest has no personId, so it's removed by its assignment id.
+    const assignmentId = searchParams.get("assignmentId");
 
-    if (!personId || !role) {
+    if (!assignmentId && (!personId || !role)) {
       return NextResponse.json(
-        { error: "Query params personId and role are required" },
+        { error: "Query params personId and role, or assignmentId, are required" },
         { status: 400 }
       );
     }
@@ -135,7 +157,9 @@ export async function DELETE(request: NextRequest, { params }: RouteContext) {
     }
 
     await prisma.storyAssignment.delete({
-      where: { storyId_personId_role: { storyId, personId, role } },
+      where: assignmentId
+        ? { id: assignmentId, storyId }
+        : { storyId_personId_role: { storyId, personId: personId!, role: role! } },
     });
 
     return NextResponse.json({ success: true });

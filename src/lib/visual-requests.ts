@@ -333,17 +333,18 @@ export function canBeRequestEditor(person: { isActive: boolean } | null | undefi
 /** A story assignment, as far as picking a request's default editor cares. */
 export interface EditorCandidate {
   role: string
-  personId: string
+  /** Null for a one-time guest, who can't be a request's editor. */
+  personId: string | null
   person?: { isActive: boolean } | null
 }
 
 /**
  * The editor a new request on a story starts with: the person on the story's
  * first EDITOR assignment (in the order given), skipping anyone inactive, who
- * couldn't be saved as editor. Null when there's none; the picker starts blank.
+ * couldn't be saved as editor, and any guest. Null when there's none; the picker starts blank.
  */
 export function defaultRequestEditorId(assignments: readonly EditorCandidate[] | null | undefined): string | null {
-  const editor = (assignments ?? []).find((a) => a.role === "EDITOR" && a.person?.isActive !== false)
+  const editor = (assignments ?? []).find((a) => a.role === "EDITOR" && a.personId && a.person?.isActive !== false)
   return editor?.personId ?? null
 }
 

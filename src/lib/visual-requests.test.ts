@@ -773,6 +773,10 @@ describe("defaultRequestEditorId", () => {
     expect(defaultRequestEditorId([a("EDITOR", "gone", false)])).toBeNull()
   })
 
+  it("skips a one-time guest, who has no Person to save", () => {
+    expect(defaultRequestEditorId([{ role: "EDITOR", personId: null, person: null }, a("EDITOR", "ed2")])).toBe("ed2")
+  })
+
   it("is null with no EDITOR assignment, or none at all (standalone starts blank)", () => {
     expect(defaultRequestEditorId([a("REPORTER", "rep"), a("VIDEOGRAPHER", "v")])).toBeNull()
     expect(defaultRequestEditorId([])).toBeNull()

@@ -2,7 +2,8 @@
 
 import Link from "next/link"
 import { Video as VideoIcon, Check, MessageSquare } from "lucide-react"
-import { cn, surname, displayName, ROLE_ABBREV, PERSON_ROLE_LABELS, formatTime, formatOnlinePubShort } from "@/lib/utils"
+import { cn, ROLE_ABBREV, formatTime, formatOnlinePubShort } from "@/lib/utils"
+import { assigneeName, assigneeRoleLabel, assigneeShortName } from "@/lib/guests"
 import { CARD_SIZE } from "@/components/budget/card-size"
 import type { VideoWithRelations } from "@/types/index"
 
@@ -157,13 +158,13 @@ export function VideoCard({ video, isDragging, showOnlinePubDate, budgetLineClam
               const abbrev = ROLE_ABBREV[a.role]
               return (
                 <span
-                  key={`${a.personId}-${a.role}`}
+                  key={a.id}
                   className={cn(
                     "inline-flex items-center gap-0.5 rounded-md bg-secondary font-medium text-secondary-foreground",
                     s.chip,
                   )}
-                  title={`${displayName(a.person.name)} — ${PERSON_ROLE_LABELS[a.role] ?? a.role}`}                >
-                  {surname(a.person.name)}{abbrev && <span className="text-muted-foreground/70">·{abbrev}</span>}
+                  title={`${assigneeName(a)} — ${assigneeRoleLabel(a)}`}                >
+                  {assigneeShortName(a)}{abbrev && <span className="text-muted-foreground/70">·{abbrev}</span>}
                 </span>
               )
             })}

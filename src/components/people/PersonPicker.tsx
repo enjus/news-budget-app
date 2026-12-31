@@ -1,8 +1,9 @@
 "use client"
 
 import { useState } from "react"
-import { ChevronsUpDown, Plus } from "lucide-react"
+import { ChevronsUpDown, Plus, UserPlus } from "lucide-react"
 import { displayName } from "@/lib/utils"
+import { guestNameToOffer } from "@/lib/guests"
 import { Button } from "@/components/ui/button"
 import {
   Command,
@@ -47,6 +48,10 @@ const ROLE_LABELS: Record<AssignmentRoleValue, string> = {
 
 interface PersonPickerProps {
   onSelect: (person: Person, role: AssignmentRoleValue) => void
+  /** Offers "Add … as guest" when the typed name isn't anyone's (one-time
+   *  guests, src/lib/guests.ts). Omit it where only a real Person makes sense:
+   *  claiming a pitch, teams. */
+  onAddGuest?: (name: string, role: AssignmentRoleValue) => void
   excludeIds?: string[]
   roles?: AssignmentRoleValue[]
   defaultRole?: AssignmentRoleValue
@@ -61,6 +66,7 @@ interface PersonPickerProps {
  */
 export function PersonPicker({
   onSelect,
+  onAddGuest,
   excludeIds = [],
   roles = ALL_ROLES,
   defaultRole = "REPORTER",
@@ -68,14 +74,30 @@ export function PersonPicker({
 }: PersonPickerProps) {
   const [open, setOpen] = useState(false)
   const [selectedRole, setSelectedRole] = useState<AssignmentRoleValue>(defaultRole)
-  const { people, isLoading } = usePeople()
+  const [search, setSearch] = useState("")
+  const { people, isLoading, error } = usePeople()
 
   const filteredPeople = people.filter((p) => !excludeIds.includes(p.id))
+
+  // Not until the list has loaded: before that, everyone looks like a stranger.
+  // Checked against all people, so someone already added isn't offered as a guest.
+  const guestName = onAddGuest && !isLoading && !error ? guestNameToOffer(search, people) : null
+
+  function handleOpenChange(next: boolean) {
+    setOpen(next)
+    if (!next) setSearch("")
+  }
 
   function handlePick(person: Person) {
     onSelect(person, selectedRole)
     setSelectedRole(defaultRole)
-    setOpen(false)
+    handleOpenChange(false)
+  }
+
+  function handleAddGuest(name: string) {
+    onAddGuest?.(name, selectedRole)
+    setSelectedRole(defaultRole)
+    handleOpenChange(false)
   }
 
   return (
@@ -98,7 +120,7 @@ export function PersonPicker({
       </Select>
 
       {/* Person combobox — selecting a name adds them */}
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={open} onOpenChange={handleOpenChange}>
         <PopoverTrigger asChild>
           <Button
             type="button"
@@ -117,7 +139,11 @@ export function PersonPicker({
         </PopoverTrigger>
         <PopoverContent className="w-[min(280px,calc(100vw-2rem))] p-0" align="start">
           <Command>
-            <CommandInput placeholder="Search people..." />
+            <CommandInput
+              placeholder={onAddGuest ? "Search, or type a guest's name..." : "Search people..."}
+              value={search}
+              onValueChange={setSearch}
+            />
             <CommandList>
               {isLoading ? (
                 <CommandEmpty>Loading...</CommandEmpty>
@@ -139,6 +165,15 @@ export function PersonPicker({
                       </div>
                     </CommandItem>
                   ))}
+                </CommandGroup>
+              )}
+              {/* forceMount: keep it listed whatever the search matches. */}
+              {guestName && (
+                <CommandGroup forceMount className="[[cmdk-group]:not([hidden])+&]:border-t">
+                  <CommandItem forceMount value={`guest:${guestName}`} onSelect={() => handleAddGuest(guestName)}>
+                    <UserPlus className="size-4" />
+                    <span className="min-w-0 break-words">Add “{guestName}” as guest</span>
+                  </CommandItem>
                 </CommandGroup>
               )}
             </CommandList>

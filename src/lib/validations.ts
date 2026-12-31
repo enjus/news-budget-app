@@ -14,6 +14,7 @@ import {
   parseVisualLinks,
   videoEditProblems,
 } from "@/lib/visual-requests";
+import { GUEST_NAME_MAX, normalizeGuestName } from "@/lib/guests";
 
 // ─── Shared length limits ──────────────────────────────────────────────────────
 // Story/video notes double as a pitch's "Source material & contact" field, where
@@ -502,10 +503,28 @@ export const updateStorySchema = updateStorySchemaBase.superRefine(requirePubDat
 
 // ─── Assignment ───────────────────────────────────────────────────────────────
 
-export const createAssignmentSchema = z.object({
+const guestNameSchema = z
+  .string()
+  .transform(normalizeGuestName)
+  .pipe(z.string().min(1, "Name is required").max(GUEST_NAME_MAX));
+
+/** Claiming a pitch: always a Person, never a one-time guest. */
+export const claimPitchSchema = z.object({
   personId: z.string().cuid(),
   role: AssignmentRoleEnum,
 });
+
+/** An assignee is a Person or a one-time guest (a name kept on this item only), never both. */
+export const createAssignmentSchema = z
+  .object({
+    personId: z.string().cuid().optional(),
+    guestName: guestNameSchema.optional(),
+    role: AssignmentRoleEnum,
+  })
+  .refine((a) => (a.personId === undefined) !== (a.guestName === undefined), {
+    message: "Send either personId or guestName",
+    path: ["personId"],
+  });
 
 // ─── Story Tag ────────────────────────────────────────────────────────────────
 
@@ -836,10 +855,7 @@ const updateVideoSchemaBase = z.object({
 
 export const updateVideoSchema = updateVideoSchemaBase.superRefine(requireOnlinePubDateWhenNotTBD);
 
-export const createVideoAssignmentSchema = z.object({
-  personId: z.string().cuid(),
-  role: AssignmentRoleEnum,
-});
+export const createVideoAssignmentSchema = createAssignmentSchema;
 
 // ─── Team ─────────────────────────────────────────────────────────────────────
 

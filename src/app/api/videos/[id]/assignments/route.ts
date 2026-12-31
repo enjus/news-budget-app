@@ -56,7 +56,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const { personId, role } = result.data;
+    const { personId, guestName, role } = result.data;
 
     const video = await prisma.video.findUnique({
       where: { id: videoId },
@@ -66,13 +66,28 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       return NextResponse.json({ error: "Video not found" }, { status: 404 });
     }
 
-    const person = await prisma.person.findUnique({ where: { id: personId } });
-    if (!person) {
-      return NextResponse.json({ error: "Person not found" }, { status: 404 });
+    if (guestName !== undefined) {
+      // Checked here rather than by a unique index, which `prisma db push`
+      // won't add without --accept-data-loss.
+      const existing = await prisma.videoAssignment.findFirst({
+        where: { videoId, role, guestName: { equals: guestName, mode: "insensitive" } },
+        select: { id: true },
+      });
+      if (existing) {
+        return NextResponse.json(
+          { error: "This guest already has that role assigned to this video" },
+          { status: 409 }
+        );
+      }
+    } else {
+      const person = await prisma.person.findUnique({ where: { id: personId } });
+      if (!person) {
+        return NextResponse.json({ error: "Person not found" }, { status: 404 });
+      }
     }
 
     const assignment = await prisma.videoAssignment.create({
-      data: { videoId, personId, role },
+      data: { videoId, personId, guestName, role },
       include: { person: true },
     });
 
@@ -103,10 +118,12 @@ export async function DELETE(request: NextRequest, { params }: RouteContext) {
     const { searchParams } = new URL(request.url);
     const personId = searchParams.get("personId");
     const role = searchParams.get("role");
+    // A guest has no personId, so it's removed by its assignment id.
+    const assignmentId = searchParams.get("assignmentId");
 
-    if (!personId || !role) {
+    if (!assignmentId && (!personId || !role)) {
       return NextResponse.json(
-        { error: "Query params personId and role are required" },
+        { error: "Query params personId and role, or assignmentId, are required" },
         { status: 400 }
       );
     }
@@ -120,7 +137,9 @@ export async function DELETE(request: NextRequest, { params }: RouteContext) {
     }
 
     await prisma.videoAssignment.delete({
-      where: { videoId_personId_role: { videoId, personId, role } },
+      where: assignmentId
+        ? { id: assignmentId, videoId }
+        : { videoId_personId_role: { videoId, personId: personId!, role: role! } },
     });
 
     return NextResponse.json({ success: true });

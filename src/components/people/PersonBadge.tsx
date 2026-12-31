@@ -5,7 +5,8 @@ import { cn, displayName, initials } from "@/lib/utils"
 import type { Person } from "@/types/index"
 
 interface PersonBadgeProps {
-  person: Person
+  /** Only the name is shown, so a one-time guest can pass `{ name }`. */
+  person: Pick<Person, "name">
   onRemove?: () => void
   role?: string
   className?: string

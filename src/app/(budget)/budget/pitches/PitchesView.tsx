@@ -26,7 +26,7 @@ export function PitchesView() {
         // "Mine" = pitches I filed, or pitches I've claimed — either counts as
         // mine, since claiming (not filing) is how most pitches end up "yours".
         const filedByMe = p.createdByUser?.id === currentUserId
-        const claimedByMe = p.assignments.some((a) => a.person.id === currentPersonId)
+        const claimedByMe = p.assignments.some((a) => a.person?.id === currentPersonId)
         if (!filedByMe && !claimedByMe) return false
       }
       if (q && !p.pitchText?.toLowerCase().includes(q)) return false

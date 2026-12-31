@@ -3,7 +3,8 @@
 import Link from "next/link"
 import { Sparkles, Camera, BarChart2, Map, ExternalLink, Video, FileText, Check, Clipboard, MessageSquare } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
-import { cn, surname, displayName, ROLE_ABBREV, PERSON_ROLE_LABELS, formatTime, formatOnlinePubShort } from "@/lib/utils"
+import { cn, ROLE_ABBREV, formatTime, formatOnlinePubShort } from "@/lib/utils"
+import { assigneeName, assigneeRoleLabel, assigneeShortName } from "@/lib/guests"
 import { useCopyBudgetLine } from "@/lib/hooks/useCopyBudgetLine"
 import { useTags } from "@/lib/hooks/useTags"
 import { TagChip } from "@/components/tags/TagChip"
@@ -294,11 +295,11 @@ export function StoryCard({
               const abbrev = ROLE_ABBREV[a.role]
               return (
                 <span
-                  key={`${a.personId}-${a.role}`}
+                  key={a.id}
                   className="inline-flex items-center gap-0.5 rounded-md bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-secondary-foreground"
-                  title={`${displayName(a.person.name)} — ${PERSON_ROLE_LABELS[a.role] ?? a.role}`}
+                  title={`${assigneeName(a)} — ${assigneeRoleLabel(a)}`}
                 >
-                  {surname(a.person.name)}{abbrev && <span className="text-muted-foreground/70">·{abbrev}</span>}
+                  {assigneeShortName(a)}{abbrev && <span className="text-muted-foreground/70">·{abbrev}</span>}
                 </span>
               )
             })}
