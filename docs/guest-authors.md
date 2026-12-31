@@ -4,7 +4,7 @@ Issue #53. A story or video can credit someone who isn't in the system, such as 
 
 ## What people see
 
-- In the people picker on a story or video (create and edit), typing a name that isn't exactly an active person's name offers **Add "Jeremy Smith" as guest**, with the role already chosen. Near matches stay listed above it.
+- In the people picker on a story or video (create and edit), typing a name that isn't exactly an active person's name offers **Add "Jeremy Smith" as guest**, with the role already chosen. Near matches stay listed above it. The picker loads up to 500 active people, the API's maximum; past that, someone could be missing from the list and offered as a guest.
 - The guest is labeled "Reporter · Guest" on the story page and in the form. Budget cards and the copied budget line show a guest's **full** name (a person's is shortened to the surname), since a guest may be an organization: "Associated Press" isn't "Press".
 - A story with only a guest counts as assigned, so it isn't marked "Unassigned".
 
@@ -19,7 +19,7 @@ Issue #53. A story or video can credit someone who isn't in the system, such as 
 
 `StoryAssignment` and `VideoAssignment` have a nullable `personId` and a nullable `guestName`. Exactly one is set, enforced by `createAssignmentSchema`, as with `Comment.storyId`/`videoId`.
 
-- **Adding:** `POST /api/(stories|videos)/[id]/assignments` with `{ guestName, role }` instead of `{ personId, role }`. The name is trimmed, inner spaces are collapsed, and the limit is 100 characters. The same name (ignoring case) with the same role on the same item is a 409, checked in the route: a unique index would make `prisma db push` ask for `--accept-data-loss`.
+- **Adding:** `POST /api/(stories|videos)/[id]/assignments` with `{ guestName, role }` instead of `{ personId, role }`. The name is trimmed, inner spaces are collapsed, and the limit is 100 characters. The same name (ignoring case) with the same role on the same item is a 409, checked in the route: a unique index would make `prisma db push` ask for `--accept-data-loss`. The route locks the story or video while it checks, and `/release` ("Return to Pitches") takes the same lock, so a pitch can't end up with a guest claimant.
 - **Removing:** `DELETE …/assignments?assignmentId=…`. People are still removed by `personId` and `role`.
 - **Reading:** use the helpers in `src/lib/guests.ts`, never `assignment.person.name`.
 - **Filtering:** SQL's `NOT IN` is never true for a null `personId`. The Daily view's hide-a-team filter (`reporterTeamExclusionFilter()`) has its own clause so a story with a guest reporter stays visible.

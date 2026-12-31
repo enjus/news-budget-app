@@ -14,6 +14,13 @@ export function normalizeGuestName(input: string): string {
   return input.trim().replace(/\s+/g, " ")
 }
 
+/** Whether two normalized guest names are the same guest, ignoring case. Compared
+ *  here, not with Prisma's case-insensitive `equals`: that's an ILIKE, where a
+ *  typed `_`, `%` or `\` is a pattern character. */
+export function sameGuestName(a: string | null | undefined, b: string): boolean {
+  return a?.toLowerCase() === b.toLowerCase()
+}
+
 /** Any assignment-shaped object: a saved row or one pending in a create form. */
 export interface AssigneeLike {
   person?: { name: string } | null

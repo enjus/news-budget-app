@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { createVideoAssignmentSchema } from "@/lib/validations";
 import { canCreateContent } from "@/lib/utils";
+import { sameGuestName } from "@/lib/guests";
 import { checkWriteLimit, prismaErrorCode } from "@/lib/api-helpers";
 
 export const dynamic = 'force-dynamic'
@@ -67,27 +68,36 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     }
 
     if (guestName !== undefined) {
-      // Checked here rather than by a unique index, which `prisma db push`
-      // won't add without --accept-data-loss.
-      const existing = await prisma.videoAssignment.findFirst({
-        where: { videoId, role, guestName: { equals: guestName, mode: "insensitive" } },
-        select: { id: true },
+      // Locked so two requests can't both add the same guest.
+      const outcome = await prisma.$transaction(async (tx) => {
+        const locked = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "Video" WHERE "id" = ${videoId} FOR UPDATE`;
+        if (locked.length === 0) return { status: 404, error: "Video not found" };
+        const guests = await tx.videoAssignment.findMany({
+          where: { videoId, role, personId: null },
+          select: { guestName: true },
+        });
+        if (guests.some((g) => sameGuestName(g.guestName, guestName))) {
+          return { status: 409, error: "This guest already has that role assigned to this video" };
+        }
+        return {
+          assignment: await tx.videoAssignment.create({
+            data: { videoId, guestName, role },
+            include: { person: true },
+          }),
+        };
       });
-      if (existing) {
-        return NextResponse.json(
-          { error: "This guest already has that role assigned to this video" },
-          { status: 409 }
-        );
-      }
-    } else {
-      const person = await prisma.person.findUnique({ where: { id: personId } });
-      if (!person) {
-        return NextResponse.json({ error: "Person not found" }, { status: 404 });
-      }
+      return outcome.assignment
+        ? NextResponse.json(outcome.assignment, { status: 201 })
+        : NextResponse.json({ error: outcome.error }, { status: outcome.status });
+    }
+
+    const person = await prisma.person.findUnique({ where: { id: personId } });
+    if (!person) {
+      return NextResponse.json({ error: "Person not found" }, { status: 404 });
     }
 
     const assignment = await prisma.videoAssignment.create({
-      data: { videoId, personId, guestName, role },
+      data: { videoId, personId, role },
       include: { person: true },
     });
 

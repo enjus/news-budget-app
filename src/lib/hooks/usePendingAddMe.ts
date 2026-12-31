@@ -4,6 +4,7 @@ import { useRef, useState, type Dispatch, type SetStateAction } from "react"
 import { useSession } from "next-auth/react"
 import { toast } from "sonner"
 import { apiPath } from "@/lib/api-path"
+import { sameGuestName } from "@/lib/guests"
 import { PERSON_ROLE_LABELS, toAssignmentRole } from "@/lib/utils"
 import type { AssignmentRoleValue } from "@/components/people/PersonPicker"
 import type { Person } from "@/types/index"
@@ -24,8 +25,7 @@ export function withPendingGuest(
   guestName: string,
   role: AssignmentRoleValue
 ): PendingAssignment[] {
-  const key = guestName.toLowerCase()
-  return pending.some((a) => a.role === role && a.guestName?.toLowerCase() === key)
+  return pending.some((a) => a.role === role && sameGuestName(a.guestName, guestName))
     ? pending
     : [...pending, { person: null, guestName, role }]
 }

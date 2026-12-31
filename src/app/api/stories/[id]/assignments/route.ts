@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { createAssignmentSchema } from "@/lib/validations";
 import { canCreateContent } from "@/lib/utils";
-import { assigneeName } from "@/lib/guests";
+import { assigneeName, sameGuestName } from "@/lib/guests";
 import { checkWriteLimit, prismaErrorCode } from "@/lib/api-helpers";
 
 export const dynamic = 'force-dynamic'
@@ -82,32 +82,39 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    if (story.pitchedAt && guestName !== undefined) {
-      return NextResponse.json({ error: "A guest can't claim a pitch" }, { status: 400 });
+    if (guestName !== undefined) {
+      // Locked so the story can't be returned to Pitches (or gain the same guest)
+      // between the checks and the write.
+      const outcome = await prisma.$transaction(async (tx) => {
+        const locked = await tx.$queryRaw<{ id: string; pitchedAt: Date | null }[]>`SELECT "id", "pitchedAt" FROM "Story" WHERE "id" = ${storyId} FOR UPDATE`;
+        if (locked.length === 0) return { status: 404, error: "Story not found" };
+        if (locked[0].pitchedAt) return { status: 400, error: "A guest can't claim a pitch" };
+        const guests = await tx.storyAssignment.findMany({
+          where: { storyId, role, personId: null },
+          select: { guestName: true },
+        });
+        if (guests.some((g) => sameGuestName(g.guestName, guestName))) {
+          return { status: 409, error: "This guest already has that role assigned to this story" };
+        }
+        return {
+          assignment: await tx.storyAssignment.create({
+            data: { storyId, guestName, role },
+            include: { person: true },
+          }),
+        };
+      });
+      return outcome.assignment
+        ? NextResponse.json(outcome.assignment, { status: 201 })
+        : NextResponse.json({ error: outcome.error }, { status: outcome.status });
     }
 
-    if (guestName !== undefined) {
-      // Checked here rather than by a unique index, which `prisma db push`
-      // won't add without --accept-data-loss.
-      const existing = await prisma.storyAssignment.findFirst({
-        where: { storyId, role, guestName: { equals: guestName, mode: "insensitive" } },
-        select: { id: true },
-      });
-      if (existing) {
-        return NextResponse.json(
-          { error: "This guest already has that role assigned to this story" },
-          { status: 409 }
-        );
-      }
-    } else {
-      const person = await prisma.person.findUnique({ where: { id: personId } });
-      if (!person) {
-        return NextResponse.json({ error: "Person not found" }, { status: 404 });
-      }
+    const person = await prisma.person.findUnique({ where: { id: personId } });
+    if (!person) {
+      return NextResponse.json({ error: "Person not found" }, { status: 404 });
     }
 
     const assignment = await prisma.storyAssignment.create({
-      data: { storyId, personId, guestName, role },
+      data: { storyId, personId, role },
       include: { person: true },
     });
 

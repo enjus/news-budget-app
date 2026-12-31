@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest"
-import { assigneeName, assigneeRoleLabel, assigneeShortName, guestNameToOffer, GUEST_NAME_MAX } from "./guests"
+import { assigneeName, assigneeRoleLabel, assigneeShortName, guestNameToOffer, sameGuestName, GUEST_NAME_MAX } from "./guests"
 import { reporterTeamExclusionFilter } from "./budget-query"
 import { pendingAssignmentBody, withPendingGuest } from "./hooks/usePendingAddMe"
 import { claimPitchSchema, createAssignmentSchema } from "./validations"
@@ -19,6 +19,14 @@ describe("assignee names", () => {
     expect(assigneeName(guest)).toBe("Associated Press")
     expect(assigneeShortName(guest)).toBe("Associated Press")
     expect(assigneeRoleLabel(guest)).toBe("Reporter · Guest")
+  })
+})
+
+describe("sameGuestName", () => {
+  it("ignores case but takes every character literally", () => {
+    expect(sameGuestName("Jeremy Smith", "JEREMY smith")).toBe(true)
+    expect(sameGuestName("KOIN 6", "KOIN_6")).toBe(false)
+    expect(sameGuestName(null, "KOIN 6")).toBe(false)
   })
 })
 
