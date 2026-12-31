@@ -20,7 +20,8 @@ export interface NotifiablePerson {
 
 /** Minimal shape of an assigned person we need for notifications. */
 export interface AssignedPerson {
-  person: NotifiablePerson & { name: string };
+  /** Null for a one-time guest, who is never emailed. */
+  person: (NotifiablePerson & { name: string }) | null;
   role: string;
 }
 /** Minimal shape of a visual element's credited person. */

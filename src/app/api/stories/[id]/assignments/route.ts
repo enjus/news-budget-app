@@ -3,7 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { createAssignmentSchema } from "@/lib/validations";
-import { canCreateContent, displayName } from "@/lib/utils";
+import { canCreateContent } from "@/lib/utils";
+import { assigneeName, sameGuestName } from "@/lib/guests";
 import { checkWriteLimit, prismaErrorCode } from "@/lib/api-helpers";
 
 export const dynamic = 'force-dynamic'
@@ -56,14 +57,14 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const { personId, role } = result.data;
+    const { personId, guestName, role } = result.data;
 
     const story = await prisma.story.findUnique({
       where: { id: storyId },
       select: {
         pitchedAt: true,
         // Only used for the single-claimant 409 message below, on a pitch.
-        assignments: { select: { personId: true, person: { select: { name: true } } } },
+        assignments: { select: { guestName: true, person: { select: { name: true } } } },
       },
     });
     if (!story) {
@@ -76,9 +77,35 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     // read assignments[0] as "the" claimant).
     if (story.pitchedAt && story.assignments.length > 0) {
       return NextResponse.json(
-        { error: `Already claimed by ${displayName(story.assignments[0].person.name)}` },
+        { error: `Already claimed by ${assigneeName(story.assignments[0])}` },
         { status: 409 }
       );
+    }
+
+    if (guestName !== undefined) {
+      // Locked so the story can't be returned to Pitches (or gain the same guest)
+      // between the checks and the write.
+      const outcome = await prisma.$transaction(async (tx) => {
+        const locked = await tx.$queryRaw<{ id: string; pitchedAt: Date | null }[]>`SELECT "id", "pitchedAt" FROM "Story" WHERE "id" = ${storyId} FOR UPDATE`;
+        if (locked.length === 0) return { status: 404, error: "Story not found" };
+        if (locked[0].pitchedAt) return { status: 400, error: "A guest can't claim a pitch" };
+        const guests = await tx.storyAssignment.findMany({
+          where: { storyId, role, personId: null },
+          select: { guestName: true },
+        });
+        if (guests.some((g) => sameGuestName(g.guestName, guestName))) {
+          return { status: 409, error: "This guest already has that role assigned to this story" };
+        }
+        return {
+          assignment: await tx.storyAssignment.create({
+            data: { storyId, guestName, role },
+            include: { person: true },
+          }),
+        };
+      });
+      return outcome.assignment
+        ? NextResponse.json(outcome.assignment, { status: 201 })
+        : NextResponse.json({ error: outcome.error }, { status: outcome.status });
     }
 
     const person = await prisma.person.findUnique({ where: { id: personId } });
@@ -118,10 +145,12 @@ export async function DELETE(request: NextRequest, { params }: RouteContext) {
     const { searchParams } = new URL(request.url);
     const personId = searchParams.get("personId");
     const role = searchParams.get("role");
+    // A guest has no personId, so it's removed by its assignment id.
+    const assignmentId = searchParams.get("assignmentId");
 
-    if (!personId || !role) {
+    if (!assignmentId && (!personId || !role)) {
       return NextResponse.json(
-        { error: "Query params personId and role are required" },
+        { error: "Query params personId and role, or assignmentId, are required" },
         { status: 400 }
       );
     }
@@ -135,7 +164,9 @@ export async function DELETE(request: NextRequest, { params }: RouteContext) {
     }
 
     await prisma.storyAssignment.delete({
-      where: { storyId_personId_role: { storyId, personId, role } },
+      where: assignmentId
+        ? { id: assignmentId, storyId }
+        : { storyId_personId_role: { storyId, personId: personId!, role: role! } },
     });
 
     return NextResponse.json({ success: true });

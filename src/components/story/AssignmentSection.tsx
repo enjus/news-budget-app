@@ -7,6 +7,7 @@ import { PersonBadge } from "@/components/people/PersonBadge"
 import { AddMeChip } from "@/components/people/AddMeChip"
 import { PersonPicker, VIDEO_ROLE_PRIORITY, VIDEO_DEFAULT_ROLE, type AssignmentRoleValue } from "@/components/people/PersonPicker"
 import { PERSON_ROLE_LABELS, toAssignmentRole, displayName } from "@/lib/utils"
+import { assigneeRoleLabel } from "@/lib/guests"
 import type { AssignmentWithPerson, VideoAssignmentWithPerson, Person } from "@/types/index"
 import { apiPath } from "@/lib/api-path"
 
@@ -59,19 +60,19 @@ export function AssignmentSection({
 
   const assignmentsPath = apiPath(`${ASSIGNMENTS_BASE_PATH[parentType]}/${parentId}/assignments`)
 
-  async function handleAdd(person: Person, role: AssignmentRoleValue) {
+  async function add(body: { personId?: string; guestName?: string; role: string }, message: string) {
     setIsAdding(true)
     try {
       const res = await fetch(assignmentsPath, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ personId: person.id, role }),
+        body: JSON.stringify(body),
       })
       if (!res.ok) {
         const json = await res.json().catch(() => ({}))
         throw new Error(json?.error ?? `Failed to add assignment (${res.status})`)
       }
-      toast.success(`${displayName(person.name)} added as ${PERSON_ROLE_LABELS[role] ?? role}`)
+      toast.success(message)
       onUpdate()
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Failed to add assignment")
@@ -80,9 +81,22 @@ export function AssignmentSection({
     }
   }
 
-  async function handleRemove(personId: string, role: string) {
+  function handleAdd(person: Person, role: AssignmentRoleValue) {
+    return add({ personId: person.id, role }, `${displayName(person.name)} added as ${PERSON_ROLE_LABELS[role] ?? role}`)
+  }
+
+  function handleAddGuest(guestName: string, role: AssignmentRoleValue) {
+    return add({ guestName, role }, `${guestName} added as guest ${(PERSON_ROLE_LABELS[role] ?? role).toLowerCase()}`)
+  }
+
+  async function handleRemove(assignment: AssignmentSectionProps["assignments"][number]) {
     try {
-      const params = new URLSearchParams({ personId, role })
+      // A guest has no personId, so it goes by its assignment id.
+      const params = new URLSearchParams(
+        assignment.personId
+          ? { personId: assignment.personId, role: assignment.role }
+          : { assignmentId: assignment.id }
+      )
       const res = await fetch(`${assignmentsPath}?${params}`, {
         method: "DELETE",
       })
@@ -97,7 +111,7 @@ export function AssignmentSection({
     }
   }
 
-  const assignedIds = assignments.map((a) => a.person.id)
+  const assignedIds = assignments.flatMap((a) => a.personId ?? [])
 
   const myPersonId = session?.user?.personId
   const myDefaultRole = session?.user?.personDefaultRole
@@ -108,25 +122,7 @@ export function AssignmentSection({
 
   async function handleAddMe() {
     if (!myPersonId || !myRole) return
-    const role = myRole
-    setIsAdding(true)
-    try {
-      const res = await fetch(assignmentsPath, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ personId: myPersonId, role }),
-      })
-      if (!res.ok) {
-        const json = await res.json().catch(() => ({}))
-        throw new Error(json?.error ?? `Failed to add assignment (${res.status})`)
-      }
-      toast.success(`Added you as ${PERSON_ROLE_LABELS[role] ?? role}`)
-      onUpdate()
-    } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to add assignment")
-    } finally {
-      setIsAdding(false)
-    }
+    await add({ personId: myPersonId, role: myRole }, `Added you as ${PERSON_ROLE_LABELS[myRole] ?? myRole}`)
   }
 
   return (
@@ -139,10 +135,10 @@ export function AssignmentSection({
         <div className="flex flex-wrap gap-2">
           {assignments.map((assignment) => (
             <PersonBadge
-              key={`${assignment.personId}-${assignment.role}`}
-              person={assignment.person}
-              role={PERSON_ROLE_LABELS[assignment.role] ?? assignment.role}
-              onRemove={readOnly ? undefined : () => handleRemove(assignment.personId, assignment.role)}
+              key={assignment.id}
+              person={{ name: assignment.person?.name ?? assignment.guestName ?? "" }}
+              role={assigneeRoleLabel(assignment)}
+              onRemove={readOnly ? undefined : () => handleRemove(assignment)}
             />
           ))}
           {showAddMe && myRole && (
@@ -162,6 +158,7 @@ export function AssignmentSection({
       {!readOnly && (
         <PersonPicker
           onSelect={handleAdd}
+          onAddGuest={handleAddGuest}
           excludeIds={assignedIds}
           roles={roles}
           defaultRole={defaultRole}

@@ -10,13 +10,13 @@ interface UsePeopleOptions {
 export function usePeople(options?: UsePeopleOptions) {
   const { role, activeOnly = true } = options ?? {}
 
-  const params = new URLSearchParams()
+  // The API's maximum. Its default of 200 would leave people out of the pickers
+  // unnoticed, and PersonPicker would offer to add them as one-time guests.
+  const params = new URLSearchParams({ take: "500" })
   if (role) params.set("role", role)
   if (activeOnly) params.set("activeOnly", "true")
-  const qs = params.toString()
-  const url = qs ? `/api/people?${qs}` : "/api/people"
 
-  const { data, isLoading, error, mutate } = useSWR<PersonWithCounts[]>(url)
+  const { data, isLoading, error, mutate } = useSWR<PersonWithCounts[]>(`/api/people?${params}`)
 
   return {
     people: data ?? [],

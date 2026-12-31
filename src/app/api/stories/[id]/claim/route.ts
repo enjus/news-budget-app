@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { createAssignmentSchema } from "@/lib/validations";
-import { canCreateContent, displayName } from "@/lib/utils";
+import { claimPitchSchema } from "@/lib/validations";
+import { canCreateContent } from "@/lib/utils";
 import { checkWriteLimit, prismaErrorCode, requireJSON } from "@/lib/api-helpers";
+import { assigneeName } from "@/lib/guests";
 
 export const dynamic = 'force-dynamic'
 
@@ -38,7 +39,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
 
     const { id: storyId } = await params;
     const body = await request.json();
-    const result = createAssignmentSchema.safeParse(body);
+    const result = claimPitchSchema.safeParse(body);
 
     if (!result.success) {
       return NextResponse.json(
@@ -54,7 +55,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       select: {
         onBudget: true,
         pitchedAt: true,
-        assignments: { select: { person: { select: { name: true } } }, take: 1 },
+        assignments: { select: { guestName: true, person: { select: { name: true } } }, take: 1 },
       },
     });
     if (!story) {
@@ -65,7 +66,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     }
     if (story.assignments.length > 0) {
       return NextResponse.json(
-        { error: `Already claimed by ${displayName(story.assignments[0].person.name)}` },
+        { error: `Already claimed by ${assigneeName(story.assignments[0])}` },
         { status: 409 }
       );
     }

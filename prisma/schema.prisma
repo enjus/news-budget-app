@@ -289,8 +289,12 @@ model StoryAssignment {
   id       String   @id @default(cuid())
   story    Story    @relation(fields: [storyId], references: [id], onDelete: Cascade)
   storyId  String
-  person   Person   @relation(fields: [personId], references: [id], onDelete: Cascade)
-  personId String
+  // Exactly one of personId / guestName is set (enforced by the API, not
+  // Prisma). A guest is a name typed for this one story, with no Person row:
+  // render it with assigneeName(), never person.name.
+  person   Person?  @relation(fields: [personId], references: [id], onDelete: Cascade)
+  personId String?
+  guestName String?
   // AssignmentRole: REPORTER | EDITOR | OTHER
   role     String
   createdAt DateTime @default(now())
@@ -488,8 +492,10 @@ model VideoAssignment {
   id       String   @id @default(cuid())
   video    Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
   videoId  String
-  person   Person   @relation(fields: [personId], references: [id], onDelete: Cascade)
-  personId String
+  // Exactly one of personId / guestName is set, as on StoryAssignment.
+  person   Person?  @relation(fields: [personId], references: [id], onDelete: Cascade)
+  personId String?
+  guestName String?
   // AssignmentRole: REPORTER | EDITOR | OTHER
   role     String
   createdAt DateTime @default(now())

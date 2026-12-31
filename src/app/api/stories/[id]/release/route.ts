@@ -25,40 +25,45 @@ export async function POST(_request: NextRequest, { params }: RouteContext) {
 
     const { id: storyId } = await params;
 
-    const story = await prisma.story.findUnique({
-      where: { id: storyId },
-      select: { onBudget: true, status: true, pitchText: true, budgetLine: true, _count: { select: { assignments: true } } },
-    });
-    if (!story) {
-      return NextResponse.json({ error: "Story not found" }, { status: 404 });
-    }
-    if (!story.onBudget || story.status !== "DRAFT" || story._count.assignments > 0) {
-      return NextResponse.json(
-        { error: "Only an unassigned, on-budget draft can be returned to Pitches" },
-        { status: 400 }
-      );
-    }
+    // Locked from the check to the write, as when adding a guest
+    // (/assignments): a pitch must never end up with a guest claimant.
+    const outcome = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "Story" WHERE "id" = ${storyId} FOR UPDATE`;
+      const story = await tx.story.findUnique({
+        where: { id: storyId },
+        select: { onBudget: true, status: true, pitchText: true, budgetLine: true, _count: { select: { assignments: true } } },
+      });
+      if (!story) {
+        return { status: 404, error: "Story not found" };
+      }
+      if (!story.onBudget || story.status !== "DRAFT" || story._count.assignments > 0) {
+        return { status: 400, error: "Only an unassigned, on-budget draft can be returned to Pitches" };
+      }
 
-    const now = new Date();
-    const updated = await prisma.story.update({
-      where: { id: storyId },
-      data: {
-        onBudget: false,
-        pitchedAt: now,
-        expiresAt: addDays(now, 7),
-        onlinePubDate: null,
-        onlinePubDateTBD: true,
-        // A story created outside the pitch flow never has pitchText set, but
-        // the pool UI (PitchRow, PitchDetail) renders pitchText as the item's
-        // title with no fallback — fall back to budgetLine so a released
-        // story doesn't show up blank.
-        pitchText: story.pitchText ?? story.budgetLine,
-        version: { increment: 1 },
-      },
-      select: { id: true },
+      const now = new Date();
+      const updated = await tx.story.update({
+        where: { id: storyId },
+        data: {
+          onBudget: false,
+          pitchedAt: now,
+          expiresAt: addDays(now, 7),
+          onlinePubDate: null,
+          onlinePubDateTBD: true,
+          // A story created outside the pitch flow never has pitchText set, but
+          // the pool UI (PitchRow, PitchDetail) renders pitchText as the item's
+          // title with no fallback — fall back to budgetLine so a released
+          // story doesn't show up blank.
+          pitchText: story.pitchText ?? story.budgetLine,
+          version: { increment: 1 },
+        },
+        select: { id: true },
+      });
+      return { updated };
     });
 
-    return NextResponse.json(updated);
+    return outcome.updated
+      ? NextResponse.json(outcome.updated)
+      : NextResponse.json({ error: outcome.error }, { status: outcome.status });
   } catch (error) {
     console.error("POST /api/stories/[id]/release error:", error);
     return NextResponse.json({ error: "Failed to return story to Pitches" }, { status: 500 });

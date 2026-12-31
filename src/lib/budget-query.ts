@@ -76,6 +76,9 @@ export function reporterTeamExclusionFilter(excludeIds: string[] | null, role: s
         OR: [
           { assignments: { none: { role } } },
           { assignments: { some: { role, personId: { notIn: excludeIds } } } },
+          // A guest is on no team, so never excluded. Needs its own clause:
+          // SQL's NOT IN is never true for a null personId.
+          { assignments: { some: { role, personId: null } } },
         ],
       }
     : {};

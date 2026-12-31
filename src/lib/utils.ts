@@ -3,6 +3,7 @@ import { twMerge } from "tailwind-merge";
 import { format } from "date-fns";
 import type { StoryListItem } from "@/types";
 import { isCreditedStatus, isNotifiableStatus } from "./visual-statuses";
+import { assigneeShortName } from "@/lib/guests";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -364,6 +365,7 @@ const ENDS_SENTENCE = /[.?!…]["'”’)\]]*$/;
 /** Build a copy-paste budget line string for a story.
  *  Format: "Slug: Budget line. 1,200 words. Photos by Smith. Jones & Williams/Martinez"
  *  - Reporters listed first, joined by " & "
+ *  - A one-time guest's full name is used instead of a surname
  *  - Editor surname follows "/" with no extra label
  *  - "Photos by" uses surnames of photographers assigned to PHOTO visuals
  *    that count as credits (planned or delivered — not merely requested)
@@ -401,10 +403,10 @@ export function formatBudgetLineCopy(story: BudgetLineCopySource): string {
 
   const reporters = story.assignments
     .filter((a) => a.role === "REPORTER")
-    .map((a) => surname(a.person.name).toUpperCase());
+    .map((a) => assigneeShortName(a).toUpperCase());
   const editors = story.assignments
     .filter((a) => a.role === "EDITOR")
-    .map((a) => surname(a.person.name));
+    .map(assigneeShortName);
 
   if (reporters.length > 0 || editors.length > 0) {
     let peoplePart = reporters.join(" & ");

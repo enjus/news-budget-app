@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { createVideoAssignmentSchema } from "@/lib/validations";
 import { canCreateContent } from "@/lib/utils";
+import { sameGuestName } from "@/lib/guests";
 import { checkWriteLimit, prismaErrorCode } from "@/lib/api-helpers";
 
 export const dynamic = 'force-dynamic'
@@ -56,7 +57,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const { personId, role } = result.data;
+    const { personId, guestName, role } = result.data;
 
     const video = await prisma.video.findUnique({
       where: { id: videoId },
@@ -64,6 +65,30 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     });
     if (!video) {
       return NextResponse.json({ error: "Video not found" }, { status: 404 });
+    }
+
+    if (guestName !== undefined) {
+      // Locked so two requests can't both add the same guest.
+      const outcome = await prisma.$transaction(async (tx) => {
+        const locked = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "Video" WHERE "id" = ${videoId} FOR UPDATE`;
+        if (locked.length === 0) return { status: 404, error: "Video not found" };
+        const guests = await tx.videoAssignment.findMany({
+          where: { videoId, role, personId: null },
+          select: { guestName: true },
+        });
+        if (guests.some((g) => sameGuestName(g.guestName, guestName))) {
+          return { status: 409, error: "This guest already has that role assigned to this video" };
+        }
+        return {
+          assignment: await tx.videoAssignment.create({
+            data: { videoId, guestName, role },
+            include: { person: true },
+          }),
+        };
+      });
+      return outcome.assignment
+        ? NextResponse.json(outcome.assignment, { status: 201 })
+        : NextResponse.json({ error: outcome.error }, { status: outcome.status });
     }
 
     const person = await prisma.person.findUnique({ where: { id: personId } });
@@ -103,10 +128,12 @@ export async function DELETE(request: NextRequest, { params }: RouteContext) {
     const { searchParams } = new URL(request.url);
     const personId = searchParams.get("personId");
     const role = searchParams.get("role");
+    // A guest has no personId, so it's removed by its assignment id.
+    const assignmentId = searchParams.get("assignmentId");
 
-    if (!personId || !role) {
+    if (!assignmentId && (!personId || !role)) {
       return NextResponse.json(
-        { error: "Query params personId and role are required" },
+        { error: "Query params personId and role, or assignmentId, are required" },
         { status: 400 }
       );
     }
@@ -120,7 +147,9 @@ export async function DELETE(request: NextRequest, { params }: RouteContext) {
     }
 
     await prisma.videoAssignment.delete({
-      where: { videoId_personId_role: { videoId, personId, role } },
+      where: assignmentId
+        ? { id: assignmentId, videoId }
+        : { videoId_personId_role: { videoId, personId: personId!, role: role! } },
     });
 
     return NextResponse.json({ success: true });

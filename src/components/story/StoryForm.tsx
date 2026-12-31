@@ -27,12 +27,13 @@ import {
   type CreateStoryInput,
 } from "@/lib/validations"
 import { format } from "date-fns"
-import { STORY_STATUS_LABELS, PERSON_ROLE_LABELS, todayString, canEditPrint, cn, displayName, BUILTIN_INDICATORS, nextRoundHourStamp, statusNeedsPubTime, PUB_TIME_REQUIRED_MESSAGE } from "@/lib/utils"
+import { STORY_STATUS_LABELS, todayString, canEditPrint, cn, displayName, BUILTIN_INDICATORS, nextRoundHourStamp, statusNeedsPubTime, PUB_TIME_REQUIRED_MESSAGE } from "@/lib/utils"
 import { useTags } from "@/lib/hooks/useTags"
 import { tagChipClass, humanizeTagKey } from "@/lib/tags"
 import { DateTimePicker } from "@/components/ui/date-time-picker"
 import { AddMeChip } from "@/components/people/AddMeChip"
-import { usePendingAddMe, type PendingAssignment } from "@/lib/hooks/usePendingAddMe"
+import { usePendingAddMe, pendingAssignmentBody, withPendingGuest, type PendingAssignment } from "@/lib/hooks/usePendingAddMe"
+import { assigneeRoleLabel } from "@/lib/guests"
 import { PersonBadge } from "@/components/people/PersonBadge"
 import { PersonPicker } from "@/components/people/PersonPicker"
 import { VisualAddRow, VISUAL_TYPE_LABELS, visualRequestBody, type NewVisual } from "./VisualSection"
@@ -381,7 +382,7 @@ function StoryForm({ story, initialValues, onSuccess, onUnsavedChange }, ref) {
 
         const results = await Promise.allSettled([
           ...pendingAssignments.map((a) =>
-            postJSON(`/api/stories/${saved.id}/assignments`, { personId: a.person.id, role: a.role })
+            postJSON(`/api/stories/${saved.id}/assignments`, pendingAssignmentBody(a))
           ),
           ...selectedTags.map((tag) =>
             postJSON(`/api/stories/${saved.id}/tags`, { tag })
@@ -418,7 +419,7 @@ function StoryForm({ story, initialValues, onSuccess, onUnsavedChange }, ref) {
     }
   }
 
-  const assignedIds = pendingAssignments.map((a) => a.person.id)
+  const assignedIds = pendingAssignments.flatMap((a) => a.person?.id ?? [])
 
   const addMe = usePendingAddMe(pendingAssignments, setPendingAssignments)
 
@@ -495,9 +496,9 @@ function StoryForm({ story, initialValues, onSuccess, onUnsavedChange }, ref) {
             <div className="flex flex-wrap gap-2">
               {pendingAssignments.map((a, i) => (
                 <PersonBadge
-                  key={`${a.person.id}-${a.role}`}
-                  person={a.person}
-                  role={PERSON_ROLE_LABELS[a.role] ?? a.role}
+                  key={`${a.person?.id ?? a.guestName}-${a.role}`}
+                  person={{ name: a.person?.name ?? a.guestName ?? "" }}
+                  role={assigneeRoleLabel(a)}
                   onRemove={() => setPendingAssignments((prev) => prev.filter((_, j) => j !== i))}
                 />
               ))}
@@ -514,6 +515,9 @@ function StoryForm({ story, initialValues, onSuccess, onUnsavedChange }, ref) {
             <PersonPicker
               onSelect={(person, role) =>
                 setPendingAssignments((prev) => [...prev, { person, role }])
+              }
+              onAddGuest={(name, role) =>
+                setPendingAssignments((prev) => withPendingGuest(prev, name, role))
               }
               excludeIds={assignedIds}
               label="Add person"
